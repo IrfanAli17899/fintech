@@ -76,6 +76,9 @@ make up      # Postgres in Docker
 make run     # migrates, seeds system accounts, serves on :4000
 ```
 
+Every setting has a dev default. To change one, copy `.env.example` to `.env`;
+`make run` loads it. A misconfigured start fails with every problem listed.
+
 ```bash
 # open two accounts
 curl -s localhost:4000/accounts -d '{"owner_type":"system","owner_id":"cash","currency":"PKR","type":"asset"}'

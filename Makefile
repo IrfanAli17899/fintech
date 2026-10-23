@@ -1,7 +1,12 @@
+# Local settings: .env if you have one (see .env.example), exported to every
+# command. The server itself reads only the environment.
+-include .env
+export
+
 DB_URL ?= postgres://fintech:fintech@localhost:5432/fintech?sslmode=disable
 
 run:
-	DATABASE_URL="$(DB_URL)" go run ./cmd/server
+	go run ./cmd/server
 
 up:
 	docker compose up -d
