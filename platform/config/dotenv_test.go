@@ -63,3 +63,25 @@ func TestDotEnvBadLineNamesTheLine(t *testing.T) {
 		t.Fatalf("want an error naming line 2, got %v", err)
 	}
 }
+
+// addr is a one-setting loader, standing in for a deployment's settings.
+func addr(getenv func(string) string) (string, error) { return getenv("DOTENV_ADDR"), nil }
+
+func TestFromEnvRequiresANamedFile(t *testing.T) {
+	t.Setenv("ENV_FILE", filepath.Join(t.TempDir(), "missing.env"))
+	if _, _, err := config.FromEnv(addr); err == nil || !strings.Contains(err.Error(), "ENV_FILE") {
+		t.Fatalf("a named env file that is missing must fail start-up, got %v", err)
+	}
+}
+
+func TestFromEnvReadsTheNamedFile(t *testing.T) {
+	t.Setenv("ENV_FILE", writeEnv(t, "DOTENV_ADDR=:4300\n"))
+	t.Cleanup(func() { os.Unsetenv("DOTENV_ADDR") })
+	got, _, err := config.FromEnv(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != ":4300" {
+		t.Fatalf("got %q, want the value from ENV_FILE", got)
+	}
+}

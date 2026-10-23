@@ -11,13 +11,14 @@ import (
 	"github.com/irfanali17899/fintech/internal/app"
 	"github.com/irfanali17899/fintech/internal/config"
 	"github.com/irfanali17899/fintech/ledger"
+	platformconfig "github.com/irfanali17899/fintech/platform/config"
 	"github.com/irfanali17899/fintech/platform/database"
 	"github.com/irfanali17899/fintech/platform/obs"
 	"github.com/irfanali17899/fintech/rails"
 )
 
 func main() {
-	cfg, skipped, err := config.FromEnv()
+	cfg, skipped, err := platformconfig.FromEnv(config.Load)
 	if err != nil {
 		fatal("config", err)
 	}

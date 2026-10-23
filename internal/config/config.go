@@ -1,10 +1,9 @@
 // Package config lists this deployment's settings: every environment variable
-// the server reads, its default, and the checks between them.
+// the server reads, its default, and the checks between them. Loading them
+// (the env file, the environment) is platform/config.FromEnv.
 package config
 
 import (
-	"fmt"
-	"os"
 	"time"
 
 	"github.com/irfanali17899/fintech/platform/config"
@@ -52,28 +51,4 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	return c, nil
-}
-
-// FromEnv loads the env file into the process environment (filling gaps only;
-// a real environment variable wins), then reads the settings. It returns the
-// keys the file could not set because the environment already had them.
-//
-// The file is ENV_FILE when set (a mounted secret such as
-// /vault/secrets/app.env), which must then exist; otherwise .env in the
-// working directory, if there is one.
-func FromEnv() (Config, []string, error) {
-	path := os.Getenv("ENV_FILE")
-	if path != "" {
-		if _, err := os.Stat(path); err != nil {
-			return Config{}, nil, fmt.Errorf("config: ENV_FILE %q: %w", path, err)
-		}
-	} else {
-		path = ".env"
-	}
-	skipped, err := config.LoadDotEnv(path)
-	if err != nil {
-		return Config{}, nil, err
-	}
-	c, err := Load(os.Getenv)
-	return c, skipped, err
 }

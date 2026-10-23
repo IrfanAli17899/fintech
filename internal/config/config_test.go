@@ -1,8 +1,6 @@
 package config_test
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -31,36 +29,5 @@ func TestProdRequiresADatabaseAndReportsEverything(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("missing %q in %v", want, err)
 		}
-	}
-}
-
-func TestEnvFileMustExistWhenNamed(t *testing.T) {
-	t.Setenv("ENV_FILE", filepath.Join(t.TempDir(), "missing.env"))
-	if _, _, err := config.FromEnv(); err == nil || !strings.Contains(err.Error(), "ENV_FILE") {
-		t.Fatalf("a named env file that is missing must fail start-up, got %v", err)
-	}
-}
-
-func TestEnvFileIsRead(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "app.env")
-	if err := os.WriteFile(path, []byte("ADDR=:4300\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("ENV_FILE", path)
-	prev, had := os.LookupEnv("ADDR")
-	os.Unsetenv("ADDR")
-	t.Cleanup(func() {
-		if had {
-			os.Setenv("ADDR", prev)
-		} else {
-			os.Unsetenv("ADDR")
-		}
-	})
-	c, _, err := config.FromEnv()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.Addr != ":4300" {
-		t.Fatalf("Addr = %q, want the value from ENV_FILE", c.Addr)
 	}
 }

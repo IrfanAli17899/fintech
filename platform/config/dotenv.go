@@ -9,6 +9,32 @@ import (
 	"strings"
 )
 
+// FromEnv loads the env file into the process environment, then reads the
+// settings with load over that environment. It returns the keys the file
+// could not set because the real environment already had them, so the caller
+// can log them.
+//
+// The file is ENV_FILE when set (a mounted secret such as
+// /vault/secrets/app.env), which must then exist; otherwise .env in the
+// working directory, if there is one.
+func FromEnv[T any](load func(getenv func(string) string) (T, error)) (T, []string, error) {
+	var zero T
+	path := os.Getenv("ENV_FILE")
+	if path != "" {
+		if _, err := os.Stat(path); err != nil {
+			return zero, nil, fmt.Errorf("config: ENV_FILE %q: %w", path, err)
+		}
+	} else {
+		path = ".env"
+	}
+	skipped, err := LoadDotEnv(path)
+	if err != nil {
+		return zero, nil, err
+	}
+	c, err := load(os.Getenv)
+	return c, skipped, err
+}
+
 // LoadDotEnv sets the variables in a .env file that the process environment
 // does not already have, and returns the keys it skipped because they were
 // already set, so the caller can say so. A real environment variable always
