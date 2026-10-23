@@ -39,7 +39,7 @@ type fixture struct {
 func setup(t *testing.T) fixture {
 	t.Helper()
 	db := connectTestDB(t)
-	return setupWith(t, db, rails.New(db))
+	return setupWith(t, db, rails.New(db).Registry())
 }
 
 var migrateOnce sync.Once
@@ -1362,7 +1362,7 @@ func TestOutcomes_CrashBetweenPhasesIsFinishedNextRun(t *testing.T) {
 	ali := h.Entries[1].AccountID
 
 	// phase 1 happened (the rail decided), phase 2 "crashed" before applying
-	rail, _ := rails.New(connectTestDB(t)).Get("card")
+	rail, _ := rails.New(connectTestDB(t)).Registry().Get("card")
 	must(t, rail.Settle(f.ctx, h.RailRef))
 
 	// decided-but-unapplied is due regardless of settle_after
@@ -1445,7 +1445,7 @@ func TestOutcomes_CancelLosingToSettlementIsAConflict(t *testing.T) {
 	f.drain(t)
 	h := cardHold(t, f)
 
-	rail, _ := rails.New(connectTestDB(t)).Get("card")
+	rail, _ := rails.New(connectTestDB(t)).Registry().Get("card")
 	must(t, rail.Settle(f.ctx, h.RailRef))
 
 	_, _, err := f.svc.Void(f.ctx, application.VoidCommand{HoldID: h.ID, IdempotencyKey: uuid.NewString()})
@@ -1682,7 +1682,7 @@ func hasFinding(fs []domain.Finding, kind domain.FindingKind, reason string) boo
 
 func TestReconcile_OrphanAttempt(t *testing.T) {
 	f := setup(t)
-	rail, _ := rails.New(connectTestDB(t)).Get("card")
+	rail, _ := rails.New(connectTestDB(t)).Registry().Get("card")
 	res, err := rail.Initiate(f.ctx, ports.RailInitiateRequest{TransactionID: uuid.New(), Amount: 700, Currency: "PKR", Kind: "topup"})
 	must(t, err)
 
@@ -1713,7 +1713,7 @@ func TestReconcile_VoidedButLive(t *testing.T) {
 func TestReconcile_SettledNotCredited(t *testing.T) {
 	f := setup(t)
 	h := cardHold(t, f)
-	rail, _ := rails.New(connectTestDB(t)).Get("card")
+	rail, _ := rails.New(connectTestDB(t)).Registry().Get("card")
 	must(t, rail.Settle(f.ctx, h.RailRef))
 	_, _, err := f.svc.Void(f.ctx, application.VoidCommand{HoldID: h.ID, IdempotencyKey: uuid.NewString(), System: true})
 	must(t, err)
@@ -1727,7 +1727,7 @@ func TestReconcile_SettledNotCredited(t *testing.T) {
 func TestReconcile_UnappliedOnlyPastGrace(t *testing.T) {
 	f := setup(t)
 	h := cardHold(t, f)
-	rail, _ := rails.New(connectTestDB(t)).Get("card")
+	rail, _ := rails.New(connectTestDB(t)).Registry().Get("card")
 	must(t, rail.Settle(f.ctx, h.RailRef)) // decided, worker not yet run
 
 	rep, err := f.svc.Reconcile(f.ctx, time.Now())
@@ -1746,7 +1746,7 @@ func TestReconcile_UnappliedOnlyPastGrace(t *testing.T) {
 func TestReconcile_Stuck(t *testing.T) {
 	f := setup(t)
 	h := cardHold(t, f)
-	reg := rails.New(connectTestDB(t))
+	reg := rails.New(connectTestDB(t)).Registry()
 	o := ports.Outcome{Rail: "card", Ref: h.RailRef, Kind: ports.OutcomeSettle}
 	for i := 0; i < 10; i++ {
 		must(t, reg.RecordFailure(f.ctx, o, errors.New("provider down")))

@@ -2,33 +2,30 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log"
-	"net/http"
+	"net"
 	"os"
 	"os/signal"
 	"strconv"
 	"syscall"
 	"time"
 
+	"github.com/irfanali17899/fintech/internal/app"
 	"github.com/irfanali17899/fintech/ledger"
 	"github.com/irfanali17899/fintech/platform/database"
-	"github.com/irfanali17899/fintech/platform/httpx"
 	"github.com/irfanali17899/fintech/rails"
 )
 
 func main() {
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://fintech:fintech@localhost:5432/fintech?sslmode=disable"
-	}
+	dbURL := env("DATABASE_URL", "postgres://fintech:fintech@localhost:5432/fintech?sslmode=disable")
+	addr := env("ADDR", ":4000")
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	db, err := database.Connect(ctx, dbURL)
 	if err != nil {
-		log.Fatalf("database initialization failed: %v", err)
+		log.Fatalf("database: %v", err)
 	}
 	defer db.Close()
 	if v := os.Getenv("DB_MAX_OPEN"); v != "" {
@@ -40,43 +37,27 @@ func main() {
 		db.SetMaxIdleConns(n)
 	}
 
-	if err := ledger.Migrate(ctx, db.DB, dbURL); err != nil {
-		log.Fatalf("ledger database migrations failed: %v", err)
-	}
-	if err := rails.Migrate(ctx, db.DB, dbURL); err != nil {
-		log.Fatalf("rails database migrations failed: %v", err)
-	}
+	// the modules of this deployment, in dependency order
+	railsMod := rails.New(db)
+	ledgerMod := ledger.New(db, railsMod.Registry())
+	mods := []app.Module{railsMod, ledgerMod}
 
-	ledgerMod := ledger.New(db, rails.New(db))
-	if err := ledgerMod.Seed(ctx); err != nil {
-		log.Fatalf("seeding failed: %v", err)
+	if err := app.Prepare(ctx, db, dbURL, mods); err != nil {
+		log.Fatal(err)
 	}
-	ledgerMod.Start(ctx)
-	defer ledgerMod.Stop()
-
-	mux := http.NewServeMux()
-	ledgerMod.RegisterRoutes(mux)
-	server := &http.Server{
-		Addr:              ":4000",
-		Handler:           httpx.WithTimeout(mux, 15*time.Second),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       120 * time.Second,
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatal(err)
 	}
-
-	go func() {
-		log.Println("listening on :4000")
-		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatal(err)
-		}
-	}()
-
-	<-ctx.Done()
-	log.Println("shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		log.Printf("server shutdown: %v", err)
+	srv := &app.Server{DB: db, Modules: mods, RequestTimeout: 15 * time.Second, ShutdownTimeout: 10 * time.Second}
+	if err := srv.Run(ctx, ln); err != nil {
+		log.Fatal(err)
 	}
+}
+
+func env(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
 }

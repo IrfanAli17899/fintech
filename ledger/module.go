@@ -45,6 +45,12 @@ func New(db *database.DB, rails ports.RailRegistry) *Module {
 	}
 }
 
+func (m *Module) Name() string { return "ledger" }
+
+func (m *Module) Migrate(ctx context.Context, db *database.DB, dbURL string) error {
+	return Migrate(ctx, db.DB, dbURL)
+}
+
 // API is the ledger as other modules see it. There is deliberately no
 // accessor for the admin surface: it is wired to this module's own transport
 // and never handed to another module.
