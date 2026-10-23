@@ -16,9 +16,12 @@ import (
 )
 
 func main() {
-	cfg, err := config.FromEnv()
+	cfg, skipped, err := config.FromEnv()
 	if err != nil {
 		log.Fatal(err)
+	}
+	for _, k := range skipped {
+		log.Printf(".env: %s ignored, already set in the environment", k)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

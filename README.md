@@ -77,7 +77,8 @@ make run     # migrates, seeds system accounts, serves on :4000
 ```
 
 Every setting has a dev default. To change one, copy `.env.example` to `.env`;
-`make run` loads it. A misconfigured start fails with every problem listed.
+the server loads it at start-up, and a variable set in the real environment
+wins. A misconfigured start fails with every problem listed.
 
 ```bash
 # open two accounts

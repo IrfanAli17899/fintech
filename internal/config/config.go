@@ -51,5 +51,14 @@ func Load(getenv func(string) string) (Config, error) {
 	return c, nil
 }
 
-// FromEnv is Load over the process environment.
-func FromEnv() (Config, error) { return Load(os.Getenv) }
+// FromEnv loads .env into the process environment (filling gaps only; a real
+// environment variable wins), then reads the settings. It returns the keys
+// .env could not set because the environment already had them.
+func FromEnv() (Config, []string, error) {
+	skipped, err := config.LoadDotEnv(".env")
+	if err != nil {
+		return Config{}, nil, err
+	}
+	c, err := Load(os.Getenv)
+	return c, skipped, err
+}
