@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net"
 	"os"
 	"os/signal"
@@ -12,16 +12,19 @@ import (
 	"github.com/irfanali17899/fintech/internal/config"
 	"github.com/irfanali17899/fintech/ledger"
 	"github.com/irfanali17899/fintech/platform/database"
+	"github.com/irfanali17899/fintech/platform/obs"
 	"github.com/irfanali17899/fintech/rails"
 )
 
 func main() {
 	cfg, skipped, err := config.FromEnv()
 	if err != nil {
-		log.Fatal(err)
+		fatal("config", err)
 	}
+	level, _ := obs.ParseLevel(cfg.LogLevel) // validated by config
+	slog.SetDefault(obs.NewLogger(os.Stdout, level, cfg.Env == config.Prod))
 	for _, k := range skipped {
-		log.Printf(".env: %s ignored, already set in the environment", k)
+		slog.Warn(".env key ignored, already set in the environment", "key", k)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -29,7 +32,7 @@ func main() {
 
 	db, err := database.Connect(ctx, cfg.DatabaseURL)
 	if err != nil {
-		log.Fatalf("database: %v", err)
+		fatal("database", err)
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(cfg.DBMaxOpen)
@@ -41,14 +44,19 @@ func main() {
 	mods := []app.Module{railsMod, ledgerMod}
 
 	if err := app.Prepare(ctx, db, cfg.DatabaseURL, mods); err != nil {
-		log.Fatal(err)
+		fatal("prepare", err)
 	}
 	ln, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
-		log.Fatal(err)
+		fatal("listen", err)
 	}
 	srv := &app.Server{DB: db, Modules: mods, RequestTimeout: cfg.RequestTimeout, ShutdownTimeout: cfg.ShutdownTimeout}
 	if err := srv.Run(ctx, ln); err != nil {
-		log.Fatal(err)
+		fatal("server", err)
 	}
+}
+
+func fatal(stage string, err error) {
+	slog.Error("start-up failed", "stage", stage, "error", err)
+	os.Exit(1)
 }

@@ -2,7 +2,7 @@ package application
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"time"
 )
 
@@ -11,16 +11,21 @@ func (s *Service) ReconcileJob(maxLogged int) func(context.Context) {
 	return func(ctx context.Context) {
 		rep, err := s.Reconcile(ctx, time.Now())
 		if err != nil {
-			log.Printf("reconcile: %v", err)
+			slog.ErrorContext(ctx, "reconcile job failed", "error", err)
 			return
 		}
-		log.Printf("reconcile: %d findings over %d attempts", len(rep.Findings), rep.AttemptsChecked)
+		level := slog.LevelInfo
+		if !rep.Clean() {
+			level = slog.LevelWarn
+		}
+		slog.Log(ctx, level, "reconciled", "findings", len(rep.Findings), "attempts", rep.AttemptsChecked)
 		for i, f := range rep.Findings {
 			if i == maxLogged {
-				log.Printf("reconcile: %d more not logged; GET /admin/reconciliation", len(rep.Findings)-maxLogged)
+				slog.WarnContext(ctx, "more findings not logged", "count", len(rep.Findings)-maxLogged, "see", "GET /admin/reconciliation")
 				break
 			}
-			log.Printf("reconcile: %s %s %s/%s txn=%s: %s", f.Kind, f.Reason, f.Rail, f.Ref, f.TransactionID, f.Detail)
+			slog.WarnContext(ctx, "finding", "kind", f.Kind, "reason", f.Reason, "rail", f.Rail, "ref", f.Ref,
+				"transaction_id", f.TransactionID, "detail", f.Detail)
 		}
 	}
 }

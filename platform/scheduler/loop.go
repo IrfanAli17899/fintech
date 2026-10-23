@@ -2,7 +2,7 @@ package scheduler
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"time"
 )
 
@@ -41,7 +41,7 @@ func (l *Loop) Start(ctx context.Context) {
 func (l *Loop) run(ctx context.Context) {
 	defer func() {
 		if p := recover(); p != nil {
-			log.Printf("scheduler %s: panic: %v", l.name, p)
+			slog.ErrorContext(ctx, "job panicked", "job", l.name, "panic", p)
 		}
 	}()
 	l.fn(ctx)

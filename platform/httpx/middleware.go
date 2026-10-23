@@ -2,10 +2,11 @@ package httpx
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"runtime/debug"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/irfanali17899/fintech/platform/errdefs"
@@ -46,10 +47,57 @@ func Recover(h http.Handler) http.Handler {
 				if p == http.ErrAbortHandler {
 					panic(p) // the server's own signal to abort; not ours to swallow
 				}
-				log.Printf("panic serving %s %s (request %s): %v\n%s", r.Method, r.URL.Path, RequestIDFrom(r.Context()), p, debug.Stack())
+				slog.ErrorContext(r.Context(), "panic serving request",
+					"method", r.Method, "path", r.URL.Path, "panic", p, "stack", string(debug.Stack()))
 				WriteError(w, errdefs.Internalf(nil, "internal error"))
 			}
 		}()
 		h.ServeHTTP(w, r)
 	})
+}
+
+// AccessLog writes one line per request: method, the route pattern it matched
+// (so /transactions/{id} groups, unlike the raw path), status, bytes and
+// duration. 5xx are logged as errors. It must wrap the mux directly: the mux
+// records the matched pattern on the request it is given.
+func AccessLog(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &recorder{ResponseWriter: w, status: http.StatusOK}
+		defer func() {
+			status := rec.status
+			p := recover()
+			if p != nil {
+				status = http.StatusInternalServerError
+			}
+			level := slog.LevelInfo
+			if status >= 500 {
+				level = slog.LevelError
+			}
+			slog.Log(r.Context(), level, "request",
+				"method", r.Method, "route", r.Pattern, "path", r.URL.Path,
+				"status", status, "bytes", rec.bytes, "duration_ms", time.Since(start).Milliseconds())
+			if p != nil {
+				panic(p) // logged; still Recover's to turn into a response
+			}
+		}()
+		h.ServeHTTP(rec, r)
+	})
+}
+
+type recorder struct {
+	http.ResponseWriter
+	status int
+	bytes  int
+}
+
+func (r *recorder) WriteHeader(status int) {
+	r.status = status
+	r.ResponseWriter.WriteHeader(status)
+}
+
+func (r *recorder) Write(b []byte) (int, error) {
+	n, err := r.ResponseWriter.Write(b)
+	r.bytes += n
+	return n, err
 }

@@ -25,6 +25,7 @@ type Config struct {
 	DBMaxOpen       int
 	RequestTimeout  time.Duration // REQUEST_TIMEOUT: deadline on every request
 	ShutdownTimeout time.Duration // SHUTDOWN_TIMEOUT: grace for in-flight requests
+	LogLevel        string        // LOG_LEVEL: debug, info, warn or error
 }
 
 const devDatabaseURL = "postgres://fintech:fintech@localhost:5432/fintech?sslmode=disable"
@@ -39,6 +40,7 @@ func Load(getenv func(string) string) (Config, error) {
 		DBMaxOpen:       r.Int("DB_MAX_OPEN", 25, 1, 1000),
 		RequestTimeout:  r.Duration("REQUEST_TIMEOUT", 15*time.Second),
 		ShutdownTimeout: r.Duration("SHUTDOWN_TIMEOUT", 10*time.Second),
+		LogLevel:        r.OneOf("LOG_LEVEL", "info", "debug", "info", "warn", "error"),
 	}
 	if c.DatabaseURL == "" {
 		if c.Env == Prod {

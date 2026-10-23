@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -69,7 +69,7 @@ func WriteError(w http.ResponseWriter, err error) {
 		e = errdefs.Internalf(err, "internal error")
 	}
 	if e.Category == errdefs.Internal {
-		log.Printf("internal error: %v", e.Cause)
+		slog.Error("internal error", "error", e.Cause)
 	}
 	status, ok := statusByCategory[e.Category]
 	if !ok {

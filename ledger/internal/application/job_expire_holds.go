@@ -2,7 +2,7 @@ package application
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/irfanali17899/fintech/ledger/internal/persistence"
@@ -43,7 +43,7 @@ func (s *Service) ExpirerJob(batchSize int) func(context.Context) {
 		for {
 			n, err := s.ExpireHolds(ctx, time.Now(), batchSize)
 			if err != nil {
-				log.Printf("expire holds: %v", err)
+				slog.ErrorContext(ctx, "expire holds job failed", "error", err)
 				return
 			}
 			if n < batchSize {

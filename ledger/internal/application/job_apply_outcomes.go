@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -51,7 +51,7 @@ func (s *Service) ApplyOutcomes(ctx context.Context, now time.Time, batchSize in
 			d, reason, err := s.askRail(ctx, o)
 			if err != nil {
 				st.Failed++
-				log.Printf("outcomes: %s %s via %s: %v", o.Kind, o.Ref, o.Rail, err)
+				slog.WarnContext(ctx, "rail could not decide outcome", "rail", o.Rail, "ref", o.Ref, "kind", o.Kind, "error", err)
 				if err := s.rails.RecordFailure(ctx, o, err); err != nil {
 					return st, err
 				}
@@ -64,7 +64,7 @@ func (s *Service) ApplyOutcomes(ctx context.Context, now time.Time, batchSize in
 		// decide, instead of holding the rest of the batch until the lease ends
 		if err := s.applyOutcome(ctx, o, &st); err != nil {
 			st.Failed++
-			log.Printf("outcomes: apply %s %s via %s: %v", o.Kind, o.Ref, o.Rail, err)
+			slog.WarnContext(ctx, "could not apply outcome", "rail", o.Rail, "ref", o.Ref, "kind", o.Kind, "error", err)
 			if err := s.rails.RecordFailure(ctx, o, err); err != nil {
 				return st, err
 			}
@@ -121,7 +121,7 @@ func (s *Service) applyOutcome(ctx context.Context, o ports.Outcome, st *Outcome
 		// the refund's key is the pending refund child's id
 		childID, perr := uuid.Parse(o.Key)
 		if perr != nil {
-			log.Printf("DIVERGENCE: refund outcome %s has non-uuid key %q", o.Ref, o.Key)
+			slog.WarnContext(ctx, "divergence", "why", "refund outcome key is not a transaction id", "rail", o.Rail, "ref", o.Ref, "key", o.Key)
 			st.Diverged++
 			return nil
 		}
@@ -135,11 +135,11 @@ func (s *Service) applyOutcome(ctx context.Context, o ports.Outcome, st *Outcome
 			_, _, err = s.systemVoid(ctx, childID, "refund-refuse:"+o.Key, "refund refused: "+o.Reason)
 			st.Refused++
 		default:
-			log.Printf("DIVERGENCE: refund outcome %s/%s decided %s", o.Ref, o.Key, o.Decision)
+			slog.WarnContext(ctx, "divergence", "why", "unexpected refund decision", "rail", o.Rail, "ref", o.Ref, "key", o.Key, "decision", o.Decision)
 			st.Diverged++
 		}
 	default:
-		log.Printf("DIVERGENCE: outcome %s/%s/%s has unexpected decision %s", o.Rail, o.Kind, o.Ref, o.Decision)
+		slog.WarnContext(ctx, "divergence", "why", "unexpected decision", "rail", o.Rail, "ref", o.Ref, "kind", o.Kind, "decision", o.Decision)
 		st.Diverged++
 	}
 
@@ -147,14 +147,14 @@ func (s *Service) applyOutcome(ctx context.Context, o ports.Outcome, st *Outcome
 	case err == nil:
 		return nil
 	case errdefs.Is(err, domain.CodeTransactionNotPending):
-		log.Printf("DIVERGENCE: outcome %s/%s/%s decided %s but ledger transaction %s is not pending: %v",
-			o.Rail, o.Kind, o.Ref, o.Decision, o.TransactionID, err)
+		slog.WarnContext(ctx, "divergence", "why", "rail decided but the ledger transaction is not pending",
+			"rail", o.Rail, "ref", o.Ref, "kind", o.Kind, "decision", o.Decision, "transaction_id", o.TransactionID)
 		st.Diverged++
 		return nil
 	case errdefs.Is(err, domain.CodeTransactionNotFound):
 		// the rail knows a transfer the ledger never committed: an orphan.
 		// The reconciler (21c) reports these as orphan_attempt.
-		log.Printf("DIVERGENCE: orphan attempt %s/%s, no ledger transaction %s", o.Rail, o.Ref, o.TransactionID)
+		slog.WarnContext(ctx, "divergence", "why", "orphan attempt: no ledger transaction", "rail", o.Rail, "ref", o.Ref, "transaction_id", o.TransactionID)
 		st.Diverged++
 		return nil
 	default:
@@ -168,7 +168,7 @@ func (s *Service) OutcomesJob(batchSize int) func(context.Context) {
 		for {
 			st, err := s.ApplyOutcomes(ctx, time.Now(), batchSize)
 			if err != nil {
-				log.Printf("apply outcomes: %v", err)
+				slog.ErrorContext(ctx, "outcomes job failed", "error", err)
 				return
 			}
 			if st.Claimed < batchSize {

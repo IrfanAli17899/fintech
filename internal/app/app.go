@@ -8,7 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"time"
@@ -62,8 +62,15 @@ func Prepare(ctx context.Context, db *database.DB, dbURL string, mods []Module) 
 }
 
 // Handler is every module's routes plus the health endpoints, behind the
-// shared middleware: request id, panic recovery, request deadline.
+// shared middleware: request id, panic recovery, request deadline. Module
+// routes get an access-log line each; health probes do not, since an
+// orchestrator calls them every few seconds per instance.
 func (s *Server) Handler() http.Handler {
+	routes := http.NewServeMux()
+	for _, m := range s.Modules {
+		m.RegisterRoutes(routes)
+	}
+
 	mux := http.NewServeMux()
 	// liveness: the process is up. Never checks dependencies, so a database
 	// outage does not get the process restarted.
@@ -81,9 +88,7 @@ func (s *Server) Handler() http.Handler {
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	for _, m := range s.Modules {
-		m.RegisterRoutes(mux)
-	}
+	mux.Handle("/", httpx.AccessLog(routes))
 	return httpx.RequestID(httpx.Recover(httpx.WithTimeout(mux, s.RequestTimeout)))
 }
 
@@ -109,14 +114,14 @@ func (s *Server) Run(ctx context.Context, ln net.Listener) error {
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
-	log.Printf("listening on %s", ln.Addr())
+	slog.Info("listening", "addr", ln.Addr().String())
 
 	select {
 	case err := <-errc:
 		return err
 	case <-ctx.Done():
 	}
-	log.Printf("shutting down")
+	slog.Info("shutting down", "grace", s.ShutdownTimeout.String())
 	sctx, cancel := context.WithTimeout(context.Background(), s.ShutdownTimeout)
 	defer cancel()
 	if err := srv.Shutdown(sctx); err != nil {
