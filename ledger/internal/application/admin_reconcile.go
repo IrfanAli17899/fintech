@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/irfanali17899/fintech/ledger/internal/domain"
 	"github.com/irfanali17899/fintech/ledger/ports"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 const (
@@ -25,6 +26,8 @@ const (
 // happens here. It reports; it never changes either side. Rows younger than
 // reconcileGrace as of `at` are skipped.
 func (s *Service) Reconcile(ctx context.Context, at time.Time) (*domain.ReconciliationReport, error) {
+	ctx, span := tracer().Start(ctx, "reconcile")
+	defer span.End()
 	rep := &domain.ReconciliationReport{At: at}
 	cutoff := at.Add(-reconcileGrace)
 	refundsAtRail := map[string]bool{} // ref + "/" + key
@@ -83,6 +86,8 @@ func (s *Service) Reconcile(ctx context.Context, at time.Time) (*domain.Reconcil
 		rep.Add(domain.Finding{Kind: domain.FindingBalanceDrift, TransactionID: uuid.Nil,
 			Detail: fmt.Sprintf("account %s cached %+v live %+v", m.AccountID, m.Cached, m.Live)})
 	}
+	span.SetAttributes(attribute.Int("findings", len(rep.Findings)), attribute.Int("attempts", rep.AttemptsChecked))
+	s.telemetry.reconciled(ctx, rep)
 	return rep, nil
 }
 

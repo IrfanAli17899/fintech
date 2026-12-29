@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/irfanali17899/fintech/ledger/internal/persistence"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // ExpireHolds voids internal pending transactions past their expiry, at most
@@ -13,8 +14,13 @@ import (
 // LOCKED and voided in the same transaction, so replicas partition the work
 // and no transaction ever holds balance locks for more than one hold.
 // Rail-backed holds are never expired here; their rail resolves them.
-func (s *Service) ExpireHolds(ctx context.Context, now time.Time, batchSize int) (int, error) {
-	voided := 0
+func (s *Service) ExpireHolds(ctx context.Context, now time.Time, batchSize int) (voided int, err error) {
+	ctx, span := tracer().Start(ctx, "holds.expire")
+	defer func() {
+		span.SetAttributes(attribute.Int("voided", voided))
+		s.telemetry.expired(ctx, voided)
+		span.End()
+	}()
 	for voided < batchSize {
 		found := false
 		err := s.uow.Do(ctx, func(r persistence.Stores) error {

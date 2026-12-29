@@ -10,6 +10,7 @@ import (
 	"github.com/irfanali17899/fintech/ledger/api"
 	"github.com/irfanali17899/fintech/ledger/internal/application"
 	"github.com/irfanali17899/fintech/ledger/internal/domain"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 type Ledger struct{ svc *application.Service }
@@ -74,7 +75,9 @@ func (l *Ledger) History(ctx context.Context, accountID uuid.UUID, q api.History
 	return out, nil
 }
 
-func (l *Ledger) Post(ctx context.Context, cmd api.PostTransaction) (api.Result, error) {
+func (l *Ledger) Post(ctx context.Context, cmd api.PostTransaction) (res api.Result, err error) {
+	ctx, span := traced(ctx, "Post", attribute.String("kind", cmd.Kind), attribute.String("rail", cmd.Rail))
+	defer func() { end(span, resultish{res.Replayed}, err) }()
 	entries := make([]domain.Entry, len(cmd.Entries))
 	for i, e := range cmd.Entries {
 		entries[i] = domain.Entry{AccountID: e.AccountID, Amount: e.Amount, Direction: domain.EntryDirection(e.Direction)}
@@ -91,19 +94,25 @@ func (l *Ledger) Post(ctx context.Context, cmd api.PostTransaction) (api.Result,
 	}))
 }
 
-func (l *Ledger) Reverse(ctx context.Context, cmd api.Reverse) (api.Result, error) {
+func (l *Ledger) Reverse(ctx context.Context, cmd api.Reverse) (res api.Result, err error) {
+	ctx, span := traced(ctx, "Reverse", attribute.String("kind", cmd.Kind))
+	defer func() { end(span, resultish{res.Replayed}, err) }()
 	return result(l.svc.Reverse(ctx, application.ReverseCommand{
 		Kind: cmd.Kind, OriginalID: cmd.TransactionID, Amount: cmd.Amount, IdempotencyKey: cmd.IdempotencyKey,
 	}))
 }
 
-func (l *Ledger) Capture(ctx context.Context, cmd api.Capture) (api.Result, error) {
+func (l *Ledger) Capture(ctx context.Context, cmd api.Capture) (res api.Result, err error) {
+	ctx, span := traced(ctx, "Capture", attribute.Bool("final", cmd.Final))
+	defer func() { end(span, resultish{res.Replayed}, err) }()
 	return result(l.svc.Capture(ctx, application.CaptureCommand{
 		HoldID: cmd.HoldID, Amount: cmd.Amount, Final: cmd.Final, IdempotencyKey: cmd.IdempotencyKey,
 	}))
 }
 
-func (l *Ledger) Void(ctx context.Context, cmd api.Void) (api.Result, error) {
+func (l *Ledger) Void(ctx context.Context, cmd api.Void) (res api.Result, err error) {
+	ctx, span := traced(ctx, "Void")
+	defer func() { end(span, resultish{res.Replayed}, err) }()
 	return result(l.svc.Void(ctx, application.VoidCommand{
 		HoldID: cmd.HoldID, Reason: cmd.Reason, IdempotencyKey: cmd.IdempotencyKey,
 	}))

@@ -137,6 +137,26 @@ func (r *OutcomeRepo) RecordFailure(ctx context.Context, ref string, kind domain
 	return nil
 }
 
+// Backlog counts outcomes waiting for the worker and ages the oldest of each,
+// all against the database's clock.
+func (r *OutcomeRepo) Backlog(ctx context.Context) (due, unapplied int64, oldestDue, oldestUnapplied float64, err error) {
+	err = r.db.QueryRowContext(ctx, `
+		SELECT
+			count(*) FILTER (WHERE o.kind = 'settle' AND o.state = 'initiated' AND a.settle_after <= now()),
+			count(*) FILTER (WHERE o.state <> 'initiated' AND o.applied_at IS NULL),
+			COALESCE(EXTRACT(EPOCH FROM now() - min(a.settle_after)
+				FILTER (WHERE o.kind = 'settle' AND o.state = 'initiated' AND a.settle_after <= now())), 0),
+			COALESCE(EXTRACT(EPOCH FROM now() - min(o.updated_at)
+				FILTER (WHERE o.state <> 'initiated' AND o.applied_at IS NULL)), 0)
+		FROM rails.outcomes o
+		JOIN rails.attempts a ON a.ref = o.ref
+		WHERE o.applied_at IS NULL`).Scan(&due, &unapplied, &oldestDue, &oldestUnapplied)
+	if err != nil {
+		err = errdefs.Internalf(err, "outcome backlog")
+	}
+	return
+}
+
 // ByAttempts loads every outcome for the given refs, for reconciliation.
 func (r *OutcomeRepo) ByAttempts(ctx context.Context, refs []string) ([]domain.Outcome, error) {
 	rows, err := r.db.QueryContext(ctx,

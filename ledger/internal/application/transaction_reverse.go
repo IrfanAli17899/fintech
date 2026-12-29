@@ -105,6 +105,9 @@ func (s *Service) Reverse(ctx context.Context, cmd ReverseCommand) (*domain.Tran
 		return nil, false, err
 	}
 
+	if !replayed {
+		s.telemetry.posted(ctx, created)
+	}
 	if created.RailBacked() && created.Status == domain.TransactionStatusPending {
 		if err := s.refundAtRail(ctx, created); err != nil {
 			return created, replayed, err
@@ -122,9 +125,11 @@ func (s *Service) refundAtRail(ctx context.Context, child *domain.Transaction) e
 	if !ok {
 		return domain.ErrUnknownRail(child.Rail)
 	}
-	callCtx, cancel := context.WithTimeout(ctx, railCallBudget)
-	defer cancel()
-	if err := rail.Reverse(callCtx, child.RailRef, child.ID.String(), child.Total()); err != nil {
+	if err := s.telemetry.railCall(ctx, child.Rail, "reverse", func(ctx context.Context) error {
+		callCtx, cancel := context.WithTimeout(ctx, railCallBudget)
+		defer cancel()
+		return rail.Reverse(callCtx, child.RailRef, child.ID.String(), child.Total())
+	}); err != nil {
 		return domain.ErrRailFailed(child.Rail, "reverse", err)
 	}
 	return nil

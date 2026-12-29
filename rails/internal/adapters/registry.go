@@ -126,6 +126,15 @@ func (r *Registry) Attempts(ctx context.Context, afterRef string, limit int) ([]
 	return out, nil
 }
 
+func (r *Registry) Backlog(ctx context.Context) (ports.Backlog, error) {
+	due, unapplied, oldestDue, oldestUnapplied, err := r.outcomes.Backlog(ctx)
+	return ports.Backlog{
+		Due: due, Unapplied: unapplied,
+		OldestDue:       time.Duration(oldestDue * float64(time.Second)),
+		OldestUnapplied: time.Duration(oldestUnapplied * float64(time.Second)),
+	}, err
+}
+
 func (r *Registry) RecordFailure(ctx context.Context, o ports.Outcome, cause error) error {
 	return r.outcomes.RecordFailure(ctx, o.Ref, domain.OutcomeKind(o.Kind), o.Key, cause.Error())
 }

@@ -42,5 +42,8 @@ func (s *Service) Post(ctx context.Context, t domain.Transaction) (*domain.Trans
 	if err != nil {
 		return nil, false, err
 	}
+	if !replayed {
+		s.telemetry.posted(ctx, created)
+	}
 	return created, replayed, nil
 }

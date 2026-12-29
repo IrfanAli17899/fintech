@@ -103,9 +103,11 @@ func (s *Service) cancelAtRail(ctx context.Context, h *domain.Transaction) error
 	if !ok {
 		return domain.ErrUnknownRail(h.Rail)
 	}
-	callCtx, cancel := context.WithTimeout(ctx, railCallBudget)
-	defer cancel()
-	switch err := rail.Cancel(callCtx, h.RailRef); {
+	switch err := s.telemetry.railCall(ctx, h.Rail, "cancel", func(ctx context.Context) error {
+		callCtx, cancel := context.WithTimeout(ctx, railCallBudget)
+		defer cancel()
+		return rail.Cancel(callCtx, h.RailRef)
+	}); {
 	case err == nil:
 		return nil
 	case errors.Is(err, ports.ErrRailAlreadyDecided):

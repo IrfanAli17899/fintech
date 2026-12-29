@@ -140,4 +140,14 @@ type RailRegistry interface {
 	// Attempts pages through every attempt with its outcomes, ordered by ref,
 	// starting after afterRef ("" for the first page). For reconciliation.
 	Attempts(ctx context.Context, afterRef string, limit int) ([]AttemptRecord, error)
+	// Backlog is what waits for the worker right now, by the database's clock.
+	Backlog(ctx context.Context) (Backlog, error)
+}
+
+// Backlog is the outcome worker's queue: outcomes due for a decision and
+// outcomes decided but not yet applied, with how long the oldest of each has
+// waited. A growing age is a stalled or overloaded worker.
+type Backlog struct {
+	Due, Unapplied             int64
+	OldestDue, OldestUnapplied time.Duration
 }

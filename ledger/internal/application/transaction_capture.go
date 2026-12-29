@@ -94,6 +94,9 @@ func (s *Service) Capture(ctx context.Context, cmd CaptureCommand) (*domain.Tran
 	if err != nil {
 		return nil, false, err
 	}
+	if !replayed {
+		s.telemetry.posted(ctx, created)
+	}
 	return created, replayed, nil
 }
 

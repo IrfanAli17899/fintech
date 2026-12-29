@@ -75,8 +75,13 @@ func (s *Service) initiateRail(ctx context.Context, t *domain.Transaction, curre
 	if !ok {
 		return domain.ErrUnknownRail(t.Rail)
 	}
-	res, err := rail.Initiate(ctx, ports.RailInitiateRequest{
-		TransactionID: t.ID, Amount: t.Total(), Currency: currency, Kind: string(t.Kind),
+	var res ports.RailInitiateResult
+	err := s.telemetry.railCall(ctx, t.Rail, "initiate", func(ctx context.Context) error {
+		var err error
+		res, err = rail.Initiate(ctx, ports.RailInitiateRequest{
+			TransactionID: t.ID, Amount: t.Total(), Currency: currency, Kind: string(t.Kind),
+		})
+		return err
 	})
 	if err != nil {
 		return domain.ErrRailFailed(t.Rail, "initiate", err)

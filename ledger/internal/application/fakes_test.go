@@ -60,6 +60,7 @@ func (fakeRegistry) RecordFailure(context.Context, ports.Outcome, error) error {
 func (fakeRegistry) Attempts(context.Context, string, int) ([]ports.AttemptRecord, error) {
 	return nil, nil
 }
+func (fakeRegistry) Backlog(context.Context) (ports.Backlog, error) { return ports.Backlog{}, nil }
 
 var instantInternal = fakeRail{
 	name:  "internal",
