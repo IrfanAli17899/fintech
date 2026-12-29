@@ -3,6 +3,7 @@ package application_test
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -477,6 +478,14 @@ func TestReverse_ExceedsOriginal(t *testing.T) {
 	if !errdefs.Is(err, domain.CodeReversalExceedsOriginal) {
 		t.Fatalf("want REVERSAL_EXCEEDS_ORIGINAL, got %v", err)
 	}
+	_, _, err = f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: pay.ID, Amount: 40, IdempotencyKey: uuid.NewString()})
+	must(t, err)
+	// reversed+amount would wrap past MaxInt64 and look small
+	_, _, err = f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: pay.ID, Amount: math.MaxInt64 - 20, IdempotencyKey: uuid.NewString()})
+	if !errdefs.Is(err, domain.CodeReversalExceedsOriginal) {
+		t.Fatalf("overflowing amount: want REVERSAL_EXCEEDS_ORIGINAL, got %v", err)
+	}
+	f.verifyClean(t)
 }
 
 func TestReverse_ConcurrentPartialsCannotExceed(t *testing.T) {
@@ -1158,6 +1167,20 @@ func TestPost_RaastIsImmediateAndFinal(t *testing.T) {
 	_, _, err := f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: got.ID, IdempotencyKey: uuid.NewString()})
 	if !errdefs.Is(err, domain.CodeRailNotReversible) {
 		t.Fatalf("want RAIL_NOT_REVERSIBLE, got %v", err)
+	}
+}
+
+func TestPost_PendingOnInstantRailIsRefused(t *testing.T) {
+	f := setup(t)
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	x := hold(cash, ali, 100, uuid.NewString())
+	x.Kind, x.Rail = kindTopup, "raast"
+	if _, _, err := f.svc.Post(f.ctx, x); !errdefs.Is(err, domain.CodePendingOnInstantRail) {
+		t.Fatalf("want PENDING_ON_INSTANT_RAIL, got %v", err)
+	}
+	if b := f.balance(t, ali); b.PendingIn != 0 {
+		t.Fatalf("nothing may be reserved: %+v", b)
 	}
 }
 

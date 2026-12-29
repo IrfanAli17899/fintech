@@ -27,7 +27,9 @@ var (
 	CodeInvalidAmount            = codes.InvalidAmount
 	CodeAmountTooLarge           = codes.AmountTooLarge
 	CodeCurrencyMismatch         = codes.CurrencyMismatch
-	CodeAccountNetZero           = codes.AccountNetZero
+	CodeDuplicateAccount         = codes.DuplicateAccount
+	CodeTooManyEntries           = codes.TooManyEntries
+	CodePendingOnInstantRail     = codes.PendingOnInstantRail
 	CodeInsufficientFunds        = codes.InsufficientFunds
 	CodeTransactionNotReversible = codes.TransactionNotReversible
 	CodeReversalExceedsOriginal  = codes.ReversalExceedsOriginal
@@ -118,9 +120,18 @@ func ErrCurrencyMismatch(accountID uuid.UUID, got, want string) *errdefs.Error {
 		"account %s is %s but transaction is %s", accountID, want, got)
 }
 
-func ErrAccountNetZero(id uuid.UUID) *errdefs.Error {
-	return errdefs.Validationf(CodeAccountNetZero,
-		"account %s has no net effect in this transaction", id)
+func ErrDuplicateAccount(id uuid.UUID) *errdefs.Error {
+	return errdefs.Validationf(CodeDuplicateAccount,
+		"account %s appears in more than one entry; give each account one leg", id)
+}
+
+func ErrTooManyEntries(n int) *errdefs.Error {
+	return errdefs.Validationf(CodeTooManyEntries, "a transaction has at most %d entries, got %d", MaxEntries, n)
+}
+
+func ErrPendingOnInstantRail(rail string) *errdefs.Error {
+	return errdefs.Validationf(CodePendingOnInstantRail,
+		"rail %q settles instantly, so a transaction on it cannot be pending", rail)
 }
 
 func ErrInsufficientFunds(id uuid.UUID, available, requested int64) *errdefs.Error {

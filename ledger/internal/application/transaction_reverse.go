@@ -74,7 +74,7 @@ func (s *Service) Reverse(ctx context.Context, cmd ReverseCommand) (*domain.Tran
 		if amount == 0 {
 			amount = total - reversed
 		}
-		if amount <= 0 || reversed+amount > total {
+		if amount <= 0 || amount > total-reversed {
 			return domain.ErrReversalExceedsOriginal(original.ID, total-reversed, amount)
 		}
 

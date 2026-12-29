@@ -75,6 +75,11 @@ func (s *Service) initiateRail(ctx context.Context, t *domain.Transaction, curre
 	if !ok {
 		return domain.ErrUnknownRail(t.Rail)
 	}
+	// nothing would ever settle, void or expire it: rail-backed holds are the
+	// rail's to resolve, and an instant rail never sends an outcome
+	if t.Status == domain.TransactionStatusPending && t.RailBacked() && rail.Properties().Instant {
+		return domain.ErrPendingOnInstantRail(t.Rail)
+	}
 	var res ports.RailInitiateResult
 	err := s.telemetry.railCall(ctx, t.Rail, "initiate", func(ctx context.Context) error {
 		var err error

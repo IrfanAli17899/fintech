@@ -64,12 +64,24 @@ func TestTransaction_Validate(t *testing.T) {
 			x.Entries[0].Amount, x.Entries[1].Amount = MaxEntryAmount+1, MaxEntryAmount+1
 		}, CodeAmountTooLarge},
 		{"unbalanced", func(x *Transaction) { x.Entries[1].Amount = 999 }, CodeTransactionUnbalanced},
-		{"account nets to zero", func(x *Transaction) {
+		{"account on both sides", func(x *Transaction) {
 			x.Entries = []Entry{
-				entry(a, 300, EntryDirectionDebit), entry(a, 300, EntryDirectionCredit),
-				entry(b, 100, EntryDirectionDebit), entry(uuid.New(), 100, EntryDirectionCredit),
+				entry(a, 300, EntryDirectionDebit), entry(a, 200, EntryDirectionCredit),
+				entry(uuid.New(), 100, EntryDirectionCredit),
 			}
-		}, CodeAccountNetZero},
+		}, CodeDuplicateAccount},
+		{"account twice on one side", func(x *Transaction) {
+			x.Entries = []Entry{
+				entry(a, 100, EntryDirectionDebit), entry(a, 100, EntryDirectionDebit),
+				entry(b, 200, EntryDirectionCredit),
+			}
+		}, CodeDuplicateAccount},
+		{"too many entries", func(x *Transaction) {
+			x.Entries = []Entry{entry(a, MaxEntries, EntryDirectionDebit)}
+			for range MaxEntries {
+				x.Entries = append(x.Entries, entry(uuid.New(), 1, EntryDirectionCredit))
+			}
+		}, CodeTooManyEntries},
 		{"three legs balanced", func(x *Transaction) {
 			x.Entries = []Entry{
 				entry(a, 1000, EntryDirectionDebit),
@@ -273,5 +285,59 @@ func TestCheckEffectiveAt(t *testing.T) {
 				t.Fatalf("got %v, want %q", err, c.code)
 			}
 		})
+	}
+}
+
+func TestScaled_NeverGivesALegMoreThanItHasLeft(t *testing.T) {
+	a, b, c, d := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	hold := Transaction{Entries: []Entry{
+		entry(a, 5, EntryDirectionDebit), entry(b, 5, EntryDirectionDebit), entry(c, 5, EntryDirectionDebit),
+		entry(d, 15, EntryDirectionCredit),
+	}}
+	first := hold.Scaled(14, nil)
+	already := map[uuid.UUID]int64{}
+	for _, e := range first {
+		if e.Amount > 5 && e.AccountID != d {
+			t.Fatalf("leg given %d of 5: %+v", e.Amount, first)
+		}
+		already[e.AccountID] += e.Amount
+	}
+	rest := hold.Scaled(1, already)
+	var debits, credits int64
+	for _, e := range rest {
+		if e.Amount <= 0 {
+			t.Fatalf("non-positive leg after rounding: %+v", rest)
+		}
+		if e.Direction == EntryDirectionDebit {
+			debits += e.Amount
+		} else {
+			credits += e.Amount
+		}
+	}
+	if debits != 1 || credits != 1 {
+		t.Fatalf("remaining 1 split as %d/%d: %+v", debits, credits, rest)
+	}
+}
+
+func TestScaled_LargeAmountsDoNotOverflow(t *testing.T) {
+	a, b, c := uuid.New(), uuid.New(), uuid.New()
+	hold := Transaction{Entries: []Entry{
+		entry(a, MaxEntryAmount/2, EntryDirectionDebit), entry(b, MaxEntryAmount/2, EntryDirectionDebit),
+		entry(c, MaxEntryAmount, EntryDirectionCredit),
+	}}
+	want := MaxEntryAmount - 7
+	var debits, credits int64
+	for _, e := range hold.Scaled(want, nil) {
+		if e.Amount <= 0 {
+			t.Fatalf("overflowed: %+v", e)
+		}
+		if e.Direction == EntryDirectionDebit {
+			debits += e.Amount
+		} else {
+			credits += e.Amount
+		}
+	}
+	if debits != want || credits != want {
+		t.Fatalf("got %d/%d, want %d", debits, credits, want)
 	}
 }
