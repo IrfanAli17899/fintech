@@ -1942,6 +1942,46 @@ func TestStoredTimesComeFromTheDatabaseClock(t *testing.T) {
 	}
 }
 
+func TestDatabaseRefusesAnUnbalancedTransaction(t *testing.T) {
+	f := setup(t)
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	db := connectTestDB(t)
+
+	commit := func(entries ...string) error {
+		tx, err := db.BeginTx(f.ctx, nil)
+		must(t, err)
+		id := uuid.New()
+		_, err = tx.ExecContext(f.ctx, `INSERT INTO ledger.transactions (id, kind) VALUES ($1, 'manual')`, id)
+		must(t, err)
+		for _, e := range entries {
+			acc, dir, amt := cash, "debit", 100
+			if e == "credit 90" {
+				acc, dir, amt = ali, "credit", 90
+			}
+			_, err = tx.ExecContext(f.ctx, `INSERT INTO ledger.entries (transaction_id, account_id, amount, direction) VALUES ($1, $2, $3, $4)`, id, acc, amt, dir)
+			must(t, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		return nil
+	}
+
+	for name, entries := range map[string][]string{
+		"debits differ from credits": {"debit 100", "credit 90"},
+		"a single entry":             {"debit 100"},
+		"no entries":                 {},
+	} {
+		if err := commit(entries...); err == nil || !strings.Contains(err.Error(), "does not balance") {
+			t.Fatalf("%s: commit must be refused, got %v", name, err)
+		}
+	}
+	// a balanced one commits: every application post in this suite proves it.
+	// Not repeated here with raw SQL, which would bypass the balance cache and
+	// leave the shared database drifted for later tests.
+}
+
 // ---- story 11b: kind is product-owned ----
 
 func TestPost_KindIsProductOwned(t *testing.T) {

@@ -130,5 +130,50 @@ CREATE TRIGGER transactions_immutable
   BEFORE UPDATE ON ledger.transactions
   FOR EACH ROW EXECUTE FUNCTION ledger.transactions_restrict_update();
 
+-- Every transaction balances: at least two entries, debits equal to credits.
+-- The application validates this first; these triggers are the backstop
+-- against a manual insert or a bug. They are deferred to COMMIT, when all of a
+-- transaction's entries are written, and fire on both tables so a transaction
+-- with no entries at all is refused too.
+CREATE FUNCTION ledger.assert_balanced(txn uuid) RETURNS void AS $$
+DECLARE
+  n int;
+  debits bigint;
+  credits bigint;
+BEGIN
+  SELECT count(*),
+         COALESCE(SUM(amount) FILTER (WHERE direction = 'debit'), 0),
+         COALESCE(SUM(amount) FILTER (WHERE direction = 'credit'), 0)
+    INTO n, debits, credits
+    FROM ledger.entries WHERE transaction_id = txn;
+  IF n < 2 OR debits <> credits THEN
+    RAISE EXCEPTION 'transaction % does not balance: % entries, debits %, credits %', txn, n, debits, credits
+      USING ERRCODE = 'check_violation';
+  END IF;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE FUNCTION ledger.entries_balanced() RETURNS trigger AS $$
+BEGIN
+  PERFORM ledger.assert_balanced(NEW.transaction_id);
+  RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE FUNCTION ledger.transactions_balanced() RETURNS trigger AS $$
+BEGIN
+  PERFORM ledger.assert_balanced(NEW.id);
+  RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE CONSTRAINT TRIGGER entries_balanced
+  AFTER INSERT ON ledger.entries DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION ledger.entries_balanced();
+
+CREATE CONSTRAINT TRIGGER transactions_balanced
+  AFTER INSERT ON ledger.transactions DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION ledger.transactions_balanced();
+
 REVOKE UPDATE, DELETE ON ledger.entries FROM fintech;
 REVOKE DELETE ON ledger.transactions FROM fintech;
