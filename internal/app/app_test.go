@@ -12,6 +12,9 @@ import (
 
 	"github.com/irfanali17899/fintech/internal/app"
 	"github.com/irfanali17899/fintech/platform/database"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 type pinger struct{ err error }
@@ -117,5 +120,30 @@ func TestRunStartsModulesAndStopsThemInReverse(t *testing.T) {
 	}
 	if got := strings.Join(log, ", "); got != "start a, start b, stop b, stop a" {
 		t.Fatalf("lifecycle: %s", got)
+	}
+}
+
+func TestModuleRequestsAreTracedByRouteAndProbesAreNot(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	prev := otel.GetTracerProvider()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
+	t.Cleanup(func() { otel.SetTracerProvider(prev) })
+
+	var log []string
+	h := (&app.Server{DB: pinger{}, Modules: []app.Module{fakeModule{"shop", &log}}, RequestTimeout: time.Second}).Handler()
+	get(h, "/healthz")
+	get(h, "/readyz")
+	get(h, "/shop/ok")
+
+	spans := rec.Ended()
+	if len(spans) != 1 {
+		names := []string{}
+		for _, s := range spans {
+			names = append(names, s.Name())
+		}
+		t.Fatalf("want one span (the module request), got %v", names)
+	}
+	if spans[0].Name() != "GET /shop/ok" {
+		t.Fatalf("span name %q, want the route pattern", spans[0].Name())
 	}
 }

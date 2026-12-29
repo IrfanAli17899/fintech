@@ -12,6 +12,7 @@ import (
 
 	"github.com/irfanali17899/fintech/platform/httpx"
 	"github.com/irfanali17899/fintech/platform/obs"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // capture installs a JSON logger writing into a buffer as the default for one
@@ -87,5 +88,33 @@ func TestLevelFilters(t *testing.T) {
 	slog.Warn("loud")
 	if got := records(); len(got) != 1 || got[0]["msg"] != "loud" {
 		t.Fatalf("%v", got)
+	}
+}
+
+func TestTraceIDsOnLinesInsideASpan(t *testing.T) {
+	records := capture(t, slog.LevelInfo)
+	sc := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    trace.TraceID{1, 2, 3},
+		SpanID:     trace.SpanID{4, 5, 6},
+		TraceFlags: trace.FlagsSampled,
+	})
+	slog.InfoContext(trace.ContextWithSpanContext(context.Background(), sc), "traced")
+	got := records()[0]
+	if got["trace_id"] != sc.TraceID().String() || got["span_id"] != sc.SpanID().String() {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestFanoutSendsEachRecordToEveryHandler(t *testing.T) {
+	var a, b bytes.Buffer
+	extra := slog.NewJSONHandler(&b, nil)
+	log := obs.NewLogger(&a, slog.LevelInfo, true, extra)
+	log.Info("both", "k", "v")
+	log.Debug("neither") // below the logger's level for every handler
+	if !strings.Contains(a.String(), `"msg":"both"`) || !strings.Contains(b.String(), `"msg":"both"`) {
+		t.Fatalf("a=%s b=%s", a.String(), b.String())
+	}
+	if strings.Contains(a.String()+b.String(), "neither") {
+		t.Fatal("level not applied to every handler")
 	}
 }

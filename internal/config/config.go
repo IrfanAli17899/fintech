@@ -4,6 +4,7 @@
 package config
 
 import (
+	"strings"
 	"time"
 
 	"github.com/irfanali17899/fintech/platform/config"
@@ -25,6 +26,11 @@ type Config struct {
 	RequestTimeout  time.Duration // REQUEST_TIMEOUT: deadline on every request
 	ShutdownTimeout time.Duration // SHUTDOWN_TIMEOUT: grace for in-flight requests
 	LogLevel        string        // LOG_LEVEL: debug, info, warn or error
+	// OTLPEndpoint is the OpenTelemetry collector (OTLP over HTTP), e.g.
+	// http://localhost:4318. Empty turns traces, metrics and log export off.
+	OTLPEndpoint string
+	// TraceSampleRatio is the share of new traces kept, 0 to 1.
+	TraceSampleRatio float64
 }
 
 const devDatabaseURL = "postgres://fintech:fintech@localhost:5432/fintech?sslmode=disable"
@@ -40,6 +46,12 @@ func Load(getenv func(string) string) (Config, error) {
 		RequestTimeout:  r.Duration("REQUEST_TIMEOUT", 15*time.Second),
 		ShutdownTimeout: r.Duration("SHUTDOWN_TIMEOUT", 10*time.Second),
 		LogLevel:        r.OneOf("LOG_LEVEL", "info", "debug", "info", "warn", "error"),
+		OTLPEndpoint:    r.String("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
+	}
+	// percent, so the setting stays an integer: 100 keeps every trace
+	c.TraceSampleRatio = float64(r.Int("TRACE_SAMPLE_PERCENT", 100, 0, 100)) / 100
+	if c.OTLPEndpoint != "" && !strings.HasPrefix(c.OTLPEndpoint, "http://") && !strings.HasPrefix(c.OTLPEndpoint, "https://") {
+		r.Problem("OTEL_EXPORTER_OTLP_ENDPOINT must be an http(s) URL, got %q", c.OTLPEndpoint)
 	}
 	if c.DatabaseURL == "" {
 		if c.Env == Prod {

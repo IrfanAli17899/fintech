@@ -15,6 +15,7 @@ import (
 
 	"github.com/irfanali17899/fintech/platform/database"
 	"github.com/irfanali17899/fintech/platform/httpx"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
 // Module is one bounded part of the system, as the process sees it. Its name
@@ -88,7 +89,10 @@ func (s *Server) Handler() http.Handler {
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	mux.Handle("/", httpx.AccessLog(routes))
+	// a span and latency metric per module request, named by route; the
+	// access log sits between, passing the same request so the route the
+	// router matched is visible to both
+	mux.Handle("/", otelhttp.NewHandler(httpx.AccessLog(routes), "http"))
 	return httpx.RequestID(httpx.Recover(httpx.WithTimeout(mux, s.RequestTimeout)))
 }
 

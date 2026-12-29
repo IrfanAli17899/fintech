@@ -6,8 +6,10 @@ import (
 	"errors"
 	"time"
 
+	"github.com/XSAM/otelsql"
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // DBTX is satisfied by both *sql.DB and *sql.Tx.
@@ -20,9 +22,19 @@ type DBTX interface {
 type DB struct{ *sql.DB }
 
 func Connect(ctx context.Context, dbURL string) (*DB, error) {
-	db, err := sql.Open("pgx", dbURL)
-
+	// every query is a span and the pool's state is a metric, through the
+	// global OpenTelemetry providers (no-ops until telemetry is started)
+	sys := otelsql.WithAttributes(attribute.String("db.system.name", "postgresql"))
+	db, err := otelsql.Open("pgx", dbURL, sys, otelsql.WithSpanOptions(otelsql.SpanOptions{
+		OmitConnResetSession: true, // pool housekeeping, not work
+		OmitRows:             true, // one span per query is enough
+		DisableErrSkip:       true, // driver.ErrSkip is a fallback signal, not an error
+	}))
 	if err != nil {
+		return nil, err
+	}
+	if _, err := otelsql.RegisterDBStatsMetrics(db, sys); err != nil {
+		db.Close()
 		return nil, err
 	}
 
