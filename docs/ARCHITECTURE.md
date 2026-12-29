@@ -108,8 +108,9 @@ and depends on others only through their `api/`; nothing depends on a vertical.
 - `api.Ledger`: what products call. Accounts, balance, history, Post, Reverse,
   Capture, Void, GetTransaction. Other modules get it from `Module.API()`.
 - `api.LedgerAdmin`: rebuild and verify balances, reconciliation. The module
-  wires it to its own transport; `Module` has no accessor for it, so no other
-  module can receive it.
+  wires it to its own transport, served only on the private admin listener
+  (`ADMIN_ADDR`, default `127.0.0.1:4001`); `Module` has no accessor for it,
+  so no other module can receive it.
 - `codes`: every error code a caller can receive. Renaming one is a breaking change.
 - `ports.Rail` / `ports.RailRegistry`: what the ledger needs from rails. The
   registry hands out due outcomes under a lease (`ClaimDue`), takes the
@@ -177,7 +178,22 @@ Each job takes its "now" from the database (see Decisions).
   Latency is measured with `platform/obs.StartTimer`, never stored
 - a transaction balances twice over: the application validates it, and
   deferred constraint triggers refuse at COMMIT any transaction with fewer
-  than two entries or unequal debits and credits
+  than two entries, unequal debits and credits, or more than one currency.
+  At most 100 entries, one per account: partial captures and reversals scale
+  each leg against what that account has left, by largest remainder, so a
+  leg is never given more than it holds
+- history is append-only in the database too: entries never change,
+  transactions are never deleted or truncated, and a transaction changes
+  once, pending to posted or to voided. The triggers do it, grants back them
+  up, and the server refuses to run as a Postgres superuser in prod, since a
+  superuser can switch both off
+- idempotency keys have a scope: callers' keys are `api`, the ledger's own
+  (`settle:`, `expire:`, `cancel:`, `refund-*`) are `system`, so a caller
+  cannot claim a key the ledger will need. Callers' keys expire after
+  `IDEMPOTENCY_KEY_TTL` (default 30 days); system keys are kept
+- a write that commits and then fails at the rail (a refund or a card void)
+  answers 202 with the committed transaction and `rail_error`; the rail is
+  retried on replay, and reconciliation reports what never lands
 - two dates per transaction: `created_at` / `posted_at` are the ledger's
   (immutable, drive ordering and audit); `effective_at` is the caller's
   business date, never in the future, at most `LEDGER_MAX_BACKDATE` (default
@@ -199,7 +215,9 @@ Each job takes its "now" from the database (see Decisions).
   errors
 - configuration is read once at start-up from the environment, with `.env`
   (or `ENV_FILE`) filling gaps; a real environment variable always wins, and
-  a bad start reports every problem at once
+  a bad start reports every problem at once. Prod requires TLS to Postgres
+- request bodies are at most 1 MiB, exactly one JSON value, with no field
+  the endpoint does not know
 - docs: this file and the code always describe the system as it is now, and
   every change updates them. `docs/stories` is a dated journal of why; a story
   is never rewritten to match later code

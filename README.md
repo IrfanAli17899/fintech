@@ -103,8 +103,8 @@ curl -s localhost:4001/admin/reconciliation   # admin listener (ADMIN_ADDR)
 | `GET /accounts/{id}/balance`, `GET /accounts/{id}/transactions` | balance, statement |
 | `POST /transactions`, `GET /transactions/{id}` | post, read |
 | `POST /transactions/{id}/reverse` · `/capture` · `/void` | refund, settle a hold, release a hold |
-| `GET /admin/balances/verify`, `POST /admin/balances/rebuild` | balance cache |
-| `GET /admin/reconciliation` | rail vs ledger report |
+| `GET /admin/balances/verify`, `POST /admin/balances/rebuild` | balance cache (admin listener) |
+| `GET /admin/reconciliation` | rail vs ledger report (admin listener) |
 
 Amounts are integers in minor units.
 
