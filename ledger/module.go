@@ -23,9 +23,22 @@ type Module struct {
 	handlers []interface{ RegisterRoutes(*http.ServeMux) }
 }
 
-func New(db *database.DB, rails ports.RailRegistry) *Module {
+// Option changes one of the ledger's limits from its default.
+type Option func(*application.Policy)
+
+// WithMaxBackdate sets how far before now a transaction's effective date may
+// be (default 30 days).
+func WithMaxBackdate(d time.Duration) Option {
+	return func(p *application.Policy) { p.MaxBackdate = d }
+}
+
+func New(db *database.DB, rails ports.RailRegistry, opts ...Option) *Module {
+	policy := application.DefaultPolicy
+	for _, o := range opts {
+		o(&policy)
+	}
 	stores := persistence.NewStores(db)
-	svc := application.NewService(persistence.NewUnitOfWork(db, stores), stores, rails)
+	svc := application.NewService(persistence.NewUnitOfWork(db, stores), stores, rails, policy)
 
 	ledger := adapter.NewLedger(svc)
 	return &Module{

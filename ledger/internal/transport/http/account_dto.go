@@ -45,6 +45,7 @@ type accountEntryResponse struct {
 	Direction     string     `json:"direction"`
 	CreatedAt     time.Time  `json:"created_at"`
 	PostedAt      *time.Time `json:"posted_at,omitempty"`
+	EffectiveAt   time.Time  `json:"effective_at"`
 	TransactionID uuid.UUID  `json:"transaction_id"`
 	Kind          string     `json:"kind"`
 	Description   string     `json:"description,omitempty"`
@@ -121,7 +122,7 @@ func toHistoryResponse(h api.HistoryPage) historyResponse {
 	out := make([]accountEntryResponse, len(h.Entries))
 	for i, e := range h.Entries {
 		out[i] = accountEntryResponse{
-			Seq: e.Seq, Amount: e.Amount, Direction: e.Direction, CreatedAt: e.CreatedAt, PostedAt: e.PostedAt,
+			Seq: e.Seq, Amount: e.Amount, Direction: e.Direction, CreatedAt: e.CreatedAt, PostedAt: e.PostedAt, EffectiveAt: e.EffectiveAt,
 			TransactionID: e.TransactionID, Kind: e.Kind, Description: e.Description, Status: e.Status, Rail: e.Rail, ParentID: e.ParentID,
 		}
 	}

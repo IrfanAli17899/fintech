@@ -23,13 +23,15 @@ func NewTransactionRepo(db database.DBTX) *TransactionRepo {
 
 func (r *TransactionRepo) WithTx(tx *sql.Tx) *TransactionRepo { return &TransactionRepo{db: tx} }
 
-const transactionColumns = `id, kind, relation, status, status_reason, parent_id, rail, rail_ref, expires_at, created_at, posted_at, description, metadata`
+const transactionColumns = `id, kind, relation, status, status_reason, parent_id, rail, rail_ref, expires_at, created_at, posted_at, description, metadata, effective_at`
 
 func scanTransaction(row interface{ Scan(...any) error }, t *domain.Transaction) error {
 	var meta []byte
-	if err := row.Scan(&t.ID, &t.Kind, &t.Relation, &t.Status, &t.StatusReason, &t.ParentID, &t.Rail, &t.RailRef, &t.ExpiresAt, &t.CreatedAt, &t.PostedAt, &t.Description, &meta); err != nil {
+	var effective time.Time
+	if err := row.Scan(&t.ID, &t.Kind, &t.Relation, &t.Status, &t.StatusReason, &t.ParentID, &t.Rail, &t.RailRef, &t.ExpiresAt, &t.CreatedAt, &t.PostedAt, &t.Description, &meta, &effective); err != nil {
 		return err
 	}
+	t.EffectiveAt = &effective
 	return decodeMetadata(meta, &t.Metadata)
 }
 
@@ -57,15 +59,15 @@ func (r *TransactionRepo) Create(ctx context.Context, t domain.Transaction) (*do
 		return nil, errdefs.Internalf(err, "encode metadata")
 	}
 	err = r.db.QueryRowContext(ctx,
-		`INSERT INTO ledger.transactions (id, kind, relation, status, parent_id, rail, rail_ref, expires_at, posted_at, description, metadata)
+		`INSERT INTO ledger.transactions (id, kind, relation, status, parent_id, rail, rail_ref, expires_at, posted_at, description, metadata, effective_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7,
 			COALESCE($8, CASE WHEN $9::bigint > 0 THEN now() + $9::bigint * interval '1 microsecond' END),
 			CASE WHEN $4::ledger.transaction_status = 'posted' THEN now() END,
-			$10, $11)
-		RETURNING created_at, posted_at, expires_at`,
+			$10, $11, COALESCE($12, now()))
+		RETURNING created_at, posted_at, expires_at, effective_at`,
 		t.ID, t.Kind, t.Relation, t.Status, t.ParentID, t.Rail, t.RailRef, t.ExpiresAt, t.ExpiresAfter.Microseconds(),
-		t.Description, meta,
-	).Scan(&t.CreatedAt, &t.PostedAt, &t.ExpiresAt)
+		t.Description, meta, t.EffectiveAt,
+	).Scan(&t.CreatedAt, &t.PostedAt, &t.ExpiresAt, &t.EffectiveAt)
 	if err != nil {
 		return nil, errdefs.Internalf(err, "create transaction")
 	}

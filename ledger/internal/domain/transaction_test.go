@@ -3,6 +3,7 @@ package domain
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/irfanali17899/fintech/platform/errdefs"
@@ -247,6 +248,29 @@ func TestUnbalancedCurrencies(t *testing.T) {
 				if _, ok := got[cur]; !ok {
 					t.Fatalf("%s not reported: %v", cur, got)
 				}
+			}
+		})
+	}
+}
+
+func TestCheckEffectiveAt(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	max := 30 * 24 * time.Hour
+	for _, c := range []struct {
+		name      string
+		effective time.Time
+		code      string
+	}{
+		{"now", now, ""},
+		{"three days back", now.AddDate(0, 0, -3), ""},
+		{"within clock skew ahead", now.Add(30 * time.Second), ""},
+		{"tomorrow", now.Add(24 * time.Hour), CodeEffectiveAtInFuture},
+		{"past the limit", now.Add(-max - time.Hour), CodeEffectiveAtTooOld},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := CheckEffectiveAt(c.effective, now, max)
+			if c.code == "" && err != nil || c.code != "" && !errdefs.Is(err, c.code) {
+				t.Fatalf("got %v, want %q", err, c.code)
 			}
 		})
 	}

@@ -75,7 +75,7 @@ func setupWith(t *testing.T, db *database.DB, reg ports.RailRegistry) fixture {
 	stores := persistence.NewStores(db)
 	return fixture{
 		ctx: context.Background(),
-		svc: application.NewService(persistence.NewUnitOfWork(db, stores), stores, reg),
+		svc: application.NewService(persistence.NewUnitOfWork(db, stores), stores, reg, application.DefaultPolicy),
 	}
 }
 
@@ -2076,6 +2076,48 @@ func TestHistoryFilters(t *testing.T) {
 	if _, err := f.svc.History(f.ctx, ali, domain.HistoryFilter{From: &mid, To: &mid}); !errdefs.Is(err, domain.CodeInvalidDateRange) {
 		t.Fatalf("empty range: want INVALID_DATE_RANGE, got %v", err)
 	}
+}
+
+func TestEffectiveAt(t *testing.T) {
+	f := setup(t)
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	now, err := f.svc.Now(f.ctx)
+	must(t, err)
+
+	plain := f.post(t, transfer(cash, ali, 100, uuid.NewString()))
+	if plain.EffectiveAt == nil || plain.EffectiveAt.Sub(plain.CreatedAt).Abs() > time.Second {
+		t.Fatalf("unset effective_at must be when it was recorded: %v vs %v", plain.EffectiveAt, plain.CreatedAt)
+	}
+
+	friday := now.AddDate(0, 0, -3)
+	late := transfer(cash, ali, 200, uuid.NewString())
+	late.EffectiveAt = &friday
+	backdated := f.post(t, late)
+	if !backdated.EffectiveAt.Equal(friday) || backdated.CreatedAt.Before(now) {
+		t.Fatalf("backdated: effective %v (want %v), created %v", backdated.EffectiveAt, friday, backdated.CreatedAt)
+	}
+
+	from, to := friday.Add(-time.Hour), friday.Add(time.Hour)
+	h, err := f.svc.History(f.ctx, ali, domain.HistoryFilter{From: &from, To: &to})
+	must(t, err)
+	if len(h.Entries) != 1 || h.Entries[0].Amount != 200 || !h.Entries[0].EffectiveAt.Equal(friday) {
+		t.Fatalf("history by effective date: %+v", h.Entries)
+	}
+
+	future := now.Add(24 * time.Hour)
+	ahead := transfer(cash, ali, 1, uuid.NewString())
+	ahead.EffectiveAt = &future
+	if _, _, err := f.svc.Post(f.ctx, ahead); !errdefs.Is(err, domain.CodeEffectiveAtInFuture) {
+		t.Fatalf("future: want EFFECTIVE_AT_IN_FUTURE, got %v", err)
+	}
+	ancient := now.Add(-application.DefaultPolicy.MaxBackdate - time.Hour)
+	old := transfer(cash, ali, 1, uuid.NewString())
+	old.EffectiveAt = &ancient
+	if _, _, err := f.svc.Post(f.ctx, old); !errdefs.Is(err, domain.CodeEffectiveAtTooOld) {
+		t.Fatalf("too old: want EFFECTIVE_AT_TOO_OLD, got %v", err)
+	}
+	f.verifyClean(t)
 }
 
 // ---- story 11b: kind is product-owned ----

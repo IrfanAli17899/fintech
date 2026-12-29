@@ -72,6 +72,10 @@ type Transaction struct {
 	// the ledger never reads them.
 	Description string
 	Metadata    map[string]string
+	// EffectiveAt is the business date the caller says the transaction
+	// belongs to (a bill entered Monday for Friday's visit). Unset means the
+	// time it is recorded. CreatedAt and PostedAt stay the ledger's own times.
+	EffectiveAt *time.Time
 
 	Rail    string // empty = internal
 	RailRef string // provider reference set by the rail
@@ -214,8 +218,28 @@ func (t Transaction) Hash() string {
 		tags = append(tags, k+"="+v)
 	}
 	sort.Strings(tags)
-	parts := []string{string(t.Kind), string(t.Status), t.Rail, t.Description, strings.Join(tags, "\x1e")}
+	effective := ""
+	if t.EffectiveAt != nil {
+		effective = t.EffectiveAt.UTC().Format(time.RFC3339Nano)
+	}
+	parts := []string{string(t.Kind), string(t.Status), t.Rail, t.Description, strings.Join(tags, "\x1e"), effective}
 	return HashOf(append(parts, legs...)...)
+}
+
+// EffectiveAtSkew is how far ahead of the database's clock an effective date
+// may be: callers' clocks drift a little; the future is not a business date.
+const EffectiveAtSkew = time.Minute
+
+// CheckEffectiveAt refuses a business date in the future, or older than
+// maxBackdate, measured against now from the database's clock.
+func CheckEffectiveAt(effective, now time.Time, maxBackdate time.Duration) error {
+	switch {
+	case effective.After(now.Add(EffectiveAtSkew)):
+		return ErrEffectiveAtInFuture(effective)
+	case effective.Before(now.Add(-maxBackdate)):
+		return ErrEffectiveAtTooOld(effective, maxBackdate)
+	}
+	return nil
 }
 
 const (

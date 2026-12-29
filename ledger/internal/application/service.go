@@ -17,10 +17,20 @@ type Service struct {
 	stores    persistence.Stores // pool-bound, for reads outside a unit of work
 	rails     ports.RailRegistry
 	telemetry *telemetry
+	policy    Policy
 }
 
-func NewService(uow port.UnitOfWork, stores persistence.Stores, rails ports.RailRegistry) *Service {
-	return &Service{uow: uow, stores: stores, rails: rails, telemetry: newTelemetry(rails)}
+// Policy is the ledger's deployment-chosen limits.
+type Policy struct {
+	// MaxBackdate is how far before now a transaction's effective date may be.
+	MaxBackdate time.Duration
+}
+
+// DefaultPolicy is used when a deployment sets no limits.
+var DefaultPolicy = Policy{MaxBackdate: 30 * 24 * time.Hour}
+
+func NewService(uow port.UnitOfWork, stores persistence.Stores, rails ports.RailRegistry, policy Policy) *Service {
+	return &Service{uow: uow, stores: stores, rails: rails, telemetry: newTelemetry(rails), policy: policy}
 }
 
 // Now is the database's clock: the "now" every job and stored time uses.

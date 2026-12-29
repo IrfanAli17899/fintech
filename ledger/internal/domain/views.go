@@ -41,7 +41,8 @@ func Summarize(status TransactionStatus, raw TransactionSummary) TransactionSumm
 }
 
 // HistoryFilter narrows a statement. Before pages on entry seq; Kind, From and
-// To are optional; From and To bound when the entry was written (From <= t < To).
+// To are optional; From and To bound the transaction's effective date
+// (From <= t < To), which for anything not backdated is when it was recorded.
 type HistoryFilter struct {
 	Before int64
 	Limit  int
@@ -55,6 +56,7 @@ type AccountEntry struct {
 	Amount        int64
 	Direction     EntryDirection
 	CreatedAt     time.Time  // when the entry was written (authorization, for a hold)
+	EffectiveAt   time.Time  // the business date of its transaction
 	PostedAt      *time.Time // when its transaction posted; nil while pending or voided
 	TransactionID uuid.UUID
 	Kind          TransactionKind

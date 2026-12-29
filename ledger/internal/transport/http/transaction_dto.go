@@ -24,6 +24,7 @@ type createTransactionRequest struct {
 	Entries        []entryRequest    `json:"entries"`
 	Description    string            `json:"description,omitempty"`
 	Metadata       map[string]string `json:"metadata,omitempty"`
+	EffectiveAt    *time.Time        `json:"effective_at,omitempty"`
 }
 
 func (r createTransactionRequest) toCommand() api.PostTransaction {
@@ -40,6 +41,7 @@ func (r createTransactionRequest) toCommand() api.PostTransaction {
 		Entries:        entries,
 		Description:    r.Description,
 		Metadata:       r.Metadata,
+		EffectiveAt:    r.EffectiveAt,
 	}
 }
 
@@ -104,6 +106,7 @@ type transactionResponse struct {
 	PostedAt     *time.Time        `json:"posted_at,omitempty"`
 	Description  string            `json:"description,omitempty"`
 	Metadata     map[string]string `json:"metadata,omitempty"`
+	EffectiveAt  time.Time         `json:"effective_at"`
 	Entries      []entryResponse   `json:"entries"`
 	Summary      summaryResponse   `json:"summary"`
 }
@@ -117,7 +120,7 @@ func toTransactionResponse(t api.Transaction) transactionResponse {
 		ID: t.ID, Kind: t.Kind, Relation: t.Relation, ParentID: t.ParentID,
 		Status: t.Status, StatusReason: t.StatusReason, Rail: t.Rail, RailRef: t.RailRef,
 		ExpiresAt: t.ExpiresAt, CreatedAt: t.CreatedAt, PostedAt: t.PostedAt, Entries: entries,
-		Description: t.Description, Metadata: t.Metadata,
+		Description: t.Description, Metadata: t.Metadata, EffectiveAt: t.EffectiveAt,
 		Summary: summaryResponse{
 			Total: t.Summary.Total, Captured: t.Summary.Captured, Reversed: t.Summary.Reversed,
 			Remaining: t.Summary.Remaining, Settlement: t.Summary.Settlement,

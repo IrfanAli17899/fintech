@@ -66,6 +66,10 @@ type PostTransaction struct {
 	// are part of the request, so reusing a key with different ones is refused.
 	Description string
 	Metadata    map[string]string
+	// EffectiveAt is the business date (default: when it is recorded). It may
+	// not be in the future, nor further back than the deployment's backdating
+	// limit (default 30 days).
+	EffectiveAt *time.Time
 }
 
 type Reverse struct {
@@ -112,6 +116,7 @@ type Transaction struct {
 	PostedAt     *time.Time
 	Description  string
 	Metadata     map[string]string
+	EffectiveAt  time.Time
 	Entries      []Entry
 	Summary      Summary
 }
@@ -140,8 +145,8 @@ type HistoryQuery struct {
 	Before int64      // an entry seq; 0 = newest
 	Limit  int        // 0 = default
 	Kind   string     // only this transaction kind; "" = all
-	From   *time.Time // entries written at or after
-	To     *time.Time // entries written before
+	From   *time.Time // effective at or after
+	To     *time.Time // effective before
 }
 
 type HistoryPage struct {
@@ -157,6 +162,7 @@ type AccountEntry struct {
 	Direction     string
 	CreatedAt     time.Time
 	PostedAt      *time.Time
+	EffectiveAt   time.Time
 	TransactionID uuid.UUID
 	Kind          string
 	Description   string

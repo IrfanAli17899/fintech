@@ -39,5 +39,7 @@ const (
 	DescriptionTooLong       = "DESCRIPTION_TOO_LONG"
 	InvalidMetadata          = "INVALID_METADATA"
 	InvalidDateRange         = "INVALID_DATE_RANGE"
+	EffectiveAtInFuture      = "EFFECTIVE_AT_IN_FUTURE"
+	EffectiveAtTooOld        = "EFFECTIVE_AT_TOO_OLD"
 	IdempotencyKeyReused     = "IDEMPOTENCY_KEY_REUSED"
 )

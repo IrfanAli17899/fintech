@@ -33,6 +33,15 @@ func (s *Service) Post(ctx context.Context, t domain.Transaction) (*domain.Trans
 			return err
 		}
 
+		if t.EffectiveAt != nil {
+			now, err := r.Transactions.Now(ctx)
+			if err != nil {
+				return err
+			}
+			if err := domain.CheckEffectiveAt(*t.EffectiveAt, now, s.policy.MaxBackdate); err != nil {
+				return err
+			}
+		}
 		created, err = s.post(ctx, r, t)
 		if err != nil {
 			return err

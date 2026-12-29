@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"time"
+
 	"github.com/google/uuid"
 	"github.com/irfanali17899/fintech/ledger/codes"
 	"github.com/irfanali17899/fintech/platform/errdefs"
@@ -43,6 +45,8 @@ var (
 	CodeDescriptionTooLong       = codes.DescriptionTooLong
 	CodeInvalidMetadata          = codes.InvalidMetadata
 	CodeInvalidDateRange         = codes.InvalidDateRange
+	CodeEffectiveAtInFuture      = codes.EffectiveAtInFuture
+	CodeEffectiveAtTooOld        = codes.EffectiveAtTooOld
 
 	// idempotency
 	CodeIdempotencyKeyExists   = "IDEMPOTENCY_KEY_EXISTS"    // internal: never reaches a caller
@@ -184,6 +188,14 @@ func ErrInvalidMetadata(why string) *errdefs.Error {
 
 func ErrInvalidDateRange() *errdefs.Error {
 	return errdefs.Validationf(CodeInvalidDateRange, "from must be before to")
+}
+
+func ErrEffectiveAtInFuture(t time.Time) *errdefs.Error {
+	return errdefs.Validationf(CodeEffectiveAtInFuture, "effective_at %s is in the future", t.Format(time.RFC3339))
+}
+
+func ErrEffectiveAtTooOld(t time.Time, max time.Duration) *errdefs.Error {
+	return errdefs.Validationf(CodeEffectiveAtTooOld, "effective_at %s is further back than the %s backdating limit", t.Format(time.RFC3339), max)
 }
 
 func ErrHoldAlreadySettling(id uuid.UUID, rail string) *errdefs.Error {

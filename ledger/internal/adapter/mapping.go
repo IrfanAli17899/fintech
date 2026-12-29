@@ -37,6 +37,9 @@ func transaction(t *domain.Transaction) api.Transaction {
 	if t.Relation != nil {
 		out.Relation = string(*t.Relation)
 	}
+	if t.EffectiveAt != nil {
+		out.EffectiveAt = *t.EffectiveAt
+	}
 	if t.StatusReason != nil {
 		out.StatusReason = *t.StatusReason
 	}

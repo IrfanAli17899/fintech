@@ -31,6 +31,9 @@ type Config struct {
 	OTLPEndpoint string
 	// TraceSampleRatio is the share of new traces kept, 0 to 1.
 	TraceSampleRatio float64
+	// MaxBackdate (LEDGER_MAX_BACKDATE) is how far before now a transaction's
+	// effective date may be.
+	MaxBackdate time.Duration
 }
 
 const devDatabaseURL = "postgres://fintech:fintech@localhost:5432/fintech?sslmode=disable"
@@ -47,6 +50,7 @@ func Load(getenv func(string) string) (Config, error) {
 		ShutdownTimeout: r.Duration("SHUTDOWN_TIMEOUT", 10*time.Second),
 		LogLevel:        r.OneOf("LOG_LEVEL", "info", "debug", "info", "warn", "error"),
 		OTLPEndpoint:    r.String("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
+		MaxBackdate:     r.Duration("LEDGER_MAX_BACKDATE", 30*24*time.Hour),
 	}
 	// percent, so the setting stays an integer: 100 keeps every trace
 	c.TraceSampleRatio = float64(r.Int("TRACE_SAMPLE_PERCENT", 100, 0, 100)) / 100
