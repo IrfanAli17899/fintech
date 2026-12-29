@@ -16,5 +16,19 @@ services:
       timeout: 3s
       retries: 5
 
+  # OpenTelemetry collector, Prometheus, Tempo, Loki and Grafana in one image.
+  # Point the server at it with OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+  # and open Grafana on localhost:3000 (the fintech dashboard is provisioned).
+  otel-lgtm:
+    image: grafana/otel-lgtm:0.38.0
+    container_name: fintech-otel
+    ports:
+      - "3000:3000" # Grafana
+      - "4318:4318" # OTLP over HTTP
+      - "9090:9090" # Prometheus, for querying directly
+    volumes:
+      - ./deploy/grafana/provisioning.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/fintech.yaml:ro
+      - ./deploy/grafana/dashboards:/otel-lgtm/fintech-dashboards:ro
+
 volumes:
   pgdata:

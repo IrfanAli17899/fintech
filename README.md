@@ -108,6 +108,22 @@ curl -s localhost:4000/admin/reconciliation
 
 Amounts are integers in minor units.
 
+## Observe it
+
+`make up` also starts Grafana's all-in-one observability image (an
+OpenTelemetry collector, Prometheus, Tempo and Loki). Point the server at it:
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 make run
+```
+
+Then open [localhost:3000](http://localhost:3000) and the **Fintech ledger**
+dashboard: requests and p99 latency per route, transactions per second by
+kind and rail, rail-call latency, the outcome worker's backlog and lag,
+reconciliation findings, and the connection pool. Every log line carries the
+`trace_id` of its request, so Grafana jumps from a log line to its trace and
+back. Telemetry is off when the endpoint is unset.
+
 ## Test
 
 ```bash
