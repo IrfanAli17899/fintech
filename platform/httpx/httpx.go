@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +20,7 @@ var statusByCategory = map[errdefs.Category]int{
 	errdefs.Forbidden:       http.StatusForbidden,
 	errdefs.NotFound:        http.StatusNotFound,
 	errdefs.Conflict:        http.StatusConflict,
+	errdefs.RateLimited:     http.StatusTooManyRequests,
 	errdefs.Internal:        http.StatusInternalServerError,
 }
 
@@ -74,6 +77,10 @@ func WriteError(w http.ResponseWriter, err error) {
 	status, ok := statusByCategory[e.Category]
 	if !ok {
 		status = http.StatusInternalServerError
+	}
+	if e.RetryAfter > 0 {
+		// whole seconds, rounded up: 1.2s must not tell the caller 1s
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(e.RetryAfter.Seconds()))))
 	}
 	WriteJSON(w, status, errorResponse{Code: e.Code, Message: e.Message})
 }

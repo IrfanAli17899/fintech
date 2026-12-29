@@ -3,6 +3,7 @@ package errdefs
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // Category classifies an error for transport mapping. It is the ONLY thing the
@@ -16,6 +17,7 @@ const (
 	Forbidden       Category = "forbidden"       // → PermissionDenied / 403
 	NotFound        Category = "not_found"       // → NotFound / 404
 	Conflict        Category = "conflict"        // → AlreadyExists / 409
+	RateLimited     Category = "rate_limited"    // → ResourceExhausted / 429
 	Internal        Category = "internal"        // → Internal / 500
 )
 
@@ -26,6 +28,9 @@ type Error struct {
 	Category Category
 	Message  string
 	Cause    error
+	// RetryAfter, when set on a rate-limited error, is how long the caller
+	// should wait; HTTP sends it as the Retry-After header.
+	RetryAfter time.Duration
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("%s: %s", e.Code, e.Message) }
@@ -65,4 +70,12 @@ func NotFoundf(code, format string, a ...any) *Error {
 
 func Conflictf(code, format string, a ...any) *Error {
 	return New(code, Conflict, fmt.Sprintf(format, a...))
+}
+
+// RateLimitedf is a refusal because the caller is going too fast; retryAfter
+// (0 when unknown) tells it when to try again.
+func RateLimitedf(code string, retryAfter time.Duration, format string, a ...any) *Error {
+	e := New(code, RateLimited, fmt.Sprintf(format, a...))
+	e.RetryAfter = retryAfter
+	return e
 }
