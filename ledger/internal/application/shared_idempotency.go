@@ -19,11 +19,11 @@ type replay struct {
 // request was already completed, and an error when the key was reused with a
 // different payload. Must be called on a tx-bound repo; the caller links the
 // key to its result with SetResource before commit.
-func claimKey(ctx context.Context, keys *persistence.IdempotencyRepo, key, hash string, rt domain.ResourceType) (*replay, error) {
+func claimKey(ctx context.Context, keys *persistence.IdempotencyRepo, scope domain.KeyScope, key, hash string, rt domain.ResourceType) (*replay, error) {
 	if key == "" {
 		return nil, domain.ErrIdempotencyKeyRequired()
 	}
-	_, err := keys.Insert(ctx, key, hash, rt)
+	_, err := keys.Insert(ctx, scope, key, hash, rt)
 	if err == nil {
 		return nil, nil
 	}
@@ -31,7 +31,7 @@ func claimKey(ctx context.Context, keys *persistence.IdempotencyRepo, key, hash 
 		return nil, err
 	}
 
-	existing, err := keys.Get(ctx, key)
+	existing, err := keys.Get(ctx, scope, key)
 	if err != nil {
 		return nil, err
 	}

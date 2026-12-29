@@ -35,6 +35,7 @@ const (
 type fixture struct {
 	ctx context.Context
 	svc *application.Service
+	db  *database.DB
 }
 
 func setup(t *testing.T) fixture {
@@ -75,6 +76,7 @@ func setupWith(t *testing.T, db *database.DB, reg ports.RailRegistry) fixture {
 	t.Helper()
 	stores := persistence.NewStores(db)
 	return fixture{
+		db:  db,
 		ctx: context.Background(),
 		svc: application.NewService(persistence.NewUnitOfWork(db, stores), stores, reg, application.DefaultPolicy),
 	}
@@ -917,6 +919,86 @@ func TestExpireHolds_VoidsPastDue(t *testing.T) {
 		t.Fatalf("reservation not released: %+v", b)
 	}
 	f.verifyClean(t)
+}
+
+func TestCallersCannotTakeTheLedgersOwnKeys(t *testing.T) {
+	f := setup(t)
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	shop := f.account(t, domain.AccountLiability)
+	f.post(t, transfer(cash, ali, 1000, uuid.NewString()))
+	h := f.post(t, holdExpiring(ali, shop, 500, time.Now().Add(-time.Minute)))
+
+	// a caller using the expirer's key gets its own, separate key
+	f.post(t, transfer(cash, ali, 1, "expire:"+h.ID.String()))
+
+	f.expireAll(t, time.Now())
+	got, err := f.svc.GetTransaction(f.ctx, h.ID)
+	must(t, err)
+	if got.Status != domain.TransactionStatusVoided {
+		t.Fatalf("hold must still expire, got %s", got.Status)
+	}
+	f.verifyClean(t)
+}
+
+func TestExpireHolds_OneFailingHoldDoesNotStopTheRest(t *testing.T) {
+	f := setup(t)
+	f.expireAll(t, time.Now())
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	shop := f.account(t, domain.AccountLiability)
+	f.post(t, transfer(cash, ali, 1000, uuid.NewString()))
+	past := time.Now().Add(-time.Minute)
+	bad := f.post(t, holdExpiring(ali, shop, 100, past.Add(-time.Second)))
+	good := f.post(t, holdExpiring(ali, shop, 200, past))
+
+	// make the bad hold's void fail: its system key already means something else
+	_, err := f.db.ExecContext(f.ctx, `INSERT INTO ledger.idempotency_keys (scope, key, request_hash, resource_type)
+		VALUES ('system', $1, 'other', 'transaction')`, "expire:"+bad.ID.String())
+	must(t, err)
+	t.Cleanup(func() {
+		f.db.ExecContext(f.ctx, `DELETE FROM ledger.idempotency_keys WHERE scope = 'system' AND key = $1`, "expire:"+bad.ID.String())
+		f.expireAll(t, time.Now().Add(2*time.Hour))
+	})
+
+	f.expireAll(t, time.Now())
+	status := func(id uuid.UUID) domain.TransactionStatus {
+		got, err := f.svc.GetTransaction(f.ctx, id)
+		must(t, err)
+		return got.Status
+	}
+	if status(good.ID) != domain.TransactionStatusVoided || status(bad.ID) != domain.TransactionStatusPending {
+		t.Fatalf("good %s, bad %s", status(good.ID), status(bad.ID))
+	}
+	var attempts int
+	must(t, f.db.QueryRowContext(f.ctx, `SELECT attempts FROM ledger.hold_expiry_failures WHERE transaction_id = $1`, bad.ID).Scan(&attempts))
+	f.expireAll(t, time.Now())
+	var again int
+	must(t, f.db.QueryRowContext(f.ctx, `SELECT attempts FROM ledger.hold_expiry_failures WHERE transaction_id = $1`, bad.ID).Scan(&again))
+	if attempts != 1 || again != 1 {
+		t.Fatalf("attempts %d then %d: the failed hold must wait for its retry time", attempts, again)
+	}
+}
+
+func TestExpireKeys_KeepsTheLedgersOwn(t *testing.T) {
+	f := setup(t)
+	old, sys := "old-"+uuid.NewString(), "settle:"+uuid.NewString()
+	_, err := f.db.ExecContext(f.ctx, `INSERT INTO ledger.idempotency_keys (scope, key, request_hash, resource_type, created_at)
+		VALUES ('api', $1, 'h', 'transaction', now() - interval '31 days'),
+		       ('system', $2, 'h', 'transaction', now() - interval '31 days')`, old, sys)
+	must(t, err)
+	for {
+		n, err := f.svc.ExpireKeys(f.ctx, 1000)
+		must(t, err)
+		if n < 1000 {
+			break
+		}
+	}
+	var n int
+	must(t, f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM ledger.idempotency_keys WHERE key IN ($1, $2)`, old, sys).Scan(&n))
+	if n != 1 {
+		t.Fatalf("want only the system key left, %d remain", n)
+	}
 }
 
 func TestExpireHolds_LeavesFutureAlone(t *testing.T) {

@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"cmp"
 	"fmt"
+	"maps"
 	"math/bits"
 	"slices"
 	"sort"
-	"strings"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -206,21 +207,32 @@ func (t Transaction) Validate() error {
 // Hash identifies the request for idempotency: everything the caller chose,
 // so a key reused with a different request is refused, not replayed.
 func (t Transaction) Hash() string {
+	stamp := func(at *time.Time) string {
+		if at == nil {
+			return ""
+		}
+		return at.UTC().Format(time.RFC3339Nano)
+	}
+	parent, relation := "", ""
+	if t.ParentID != nil {
+		parent = t.ParentID.String()
+	}
+	if t.Relation != nil {
+		relation = string(*t.Relation)
+	}
+	parts := []string{
+		string(t.Kind), string(t.Status), t.Rail, t.Description, stamp(t.EffectiveAt),
+		parent, relation, stamp(t.ExpiresAt), t.ExpiresAfter.String(),
+		strconv.Itoa(len(t.Metadata)),
+	}
+	for _, k := range slices.Sorted(maps.Keys(t.Metadata)) {
+		parts = append(parts, k, t.Metadata[k])
+	}
 	legs := make([]string, len(t.Entries))
 	for i, e := range t.Entries {
 		legs[i] = fmt.Sprintf("%s|%s|%d", e.AccountID, e.Direction, e.Amount)
 	}
 	sort.Strings(legs)
-	tags := make([]string, 0, len(t.Metadata))
-	for k, v := range t.Metadata {
-		tags = append(tags, k+"="+v)
-	}
-	sort.Strings(tags)
-	effective := ""
-	if t.EffectiveAt != nil {
-		effective = t.EffectiveAt.UTC().Format(time.RFC3339Nano)
-	}
-	parts := []string{string(t.Kind), string(t.Status), t.Rail, t.Description, strings.Join(tags, "\x1e"), effective}
 	return HashOf(append(parts, legs...)...)
 }
 

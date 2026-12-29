@@ -24,10 +24,13 @@ type Service struct {
 type Policy struct {
 	// MaxBackdate is how far before now a transaction's effective date may be.
 	MaxBackdate time.Duration
+	// KeyTTL is how long a caller's idempotency key is kept; a retry after
+	// that is a new request.
+	KeyTTL time.Duration
 }
 
 // DefaultPolicy is used when a deployment sets no limits.
-var DefaultPolicy = Policy{MaxBackdate: 30 * 24 * time.Hour}
+var DefaultPolicy = Policy{MaxBackdate: 30 * 24 * time.Hour, KeyTTL: 30 * 24 * time.Hour}
 
 func NewService(uow port.UnitOfWork, stores persistence.Stores, rails ports.RailRegistry, policy Policy) *Service {
 	return &Service{uow: uow, stores: stores, rails: rails, telemetry: newTelemetry(rails), policy: policy}

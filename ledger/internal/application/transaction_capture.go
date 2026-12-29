@@ -27,7 +27,7 @@ func (s *Service) Capture(ctx context.Context, cmd CaptureCommand) (*domain.Tran
 	err := s.uow.Do(ctx, func(r persistence.Stores) error {
 
 		hash := domain.HashOf("capture", cmd.HoldID.String(), strconv.FormatInt(cmd.Amount, 10), strconv.FormatBool(cmd.Final))
-		rp, err := claimKey(ctx, r.Keys, cmd.IdempotencyKey, hash, domain.ResourceTransaction)
+		rp, err := claimKey(ctx, r.Keys, domain.ScopeFor(cmd.System), cmd.IdempotencyKey, hash, domain.ResourceTransaction)
 		if err != nil {
 			return err
 		}
@@ -89,7 +89,7 @@ func (s *Service) Capture(ctx context.Context, cmd CaptureCommand) (*domain.Tran
 				return err
 			}
 		}
-		return r.Keys.SetResource(ctx, cmd.IdempotencyKey, created.ID)
+		return r.Keys.SetResource(ctx, domain.ScopeFor(cmd.System), cmd.IdempotencyKey, created.ID)
 	})
 	if err != nil {
 		return nil, false, err

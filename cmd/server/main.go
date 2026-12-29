@@ -66,7 +66,7 @@ func main() {
 
 	// the modules of this deployment, in dependency order
 	railsMod := rails.New(db)
-	ledgerMod := ledger.New(db, railsMod.Registry(), ledger.WithMaxBackdate(cfg.MaxBackdate))
+	ledgerMod := ledger.New(db, railsMod.Registry(), ledger.WithMaxBackdate(cfg.MaxBackdate), ledger.WithKeyTTL(cfg.KeyTTL))
 	mods := []app.Module{railsMod, ledgerMod}
 
 	if err := app.Prepare(ctx, db, cfg.DatabaseURL, mods); err != nil {

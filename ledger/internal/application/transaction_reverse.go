@@ -36,7 +36,7 @@ func (s *Service) Reverse(ctx context.Context, cmd ReverseCommand) (*domain.Tran
 	err := s.uow.Do(ctx, func(r persistence.Stores) error {
 
 		hash := domain.HashOf("reversal", cmd.OriginalID.String(), cmd.Kind, strconv.FormatInt(cmd.Amount, 10))
-		rp, err := claimKey(ctx, r.Keys, cmd.IdempotencyKey, hash, domain.ResourceTransaction)
+		rp, err := claimKey(ctx, r.Keys, domain.ScopeAPI, cmd.IdempotencyKey, hash, domain.ResourceTransaction)
 		if err != nil {
 			return err
 		}
@@ -99,7 +99,7 @@ func (s *Service) Reverse(ctx context.Context, cmd ReverseCommand) (*domain.Tran
 		if err != nil {
 			return err
 		}
-		return r.Keys.SetResource(ctx, cmd.IdempotencyKey, created.ID)
+		return r.Keys.SetResource(ctx, domain.ScopeAPI, cmd.IdempotencyKey, created.ID)
 	})
 	if err != nil {
 		return nil, false, err
@@ -147,7 +147,7 @@ func (s *Service) postPending(ctx context.Context, id uuid.UUID, key string) (*d
 	)
 	err := s.uow.Do(ctx, func(r persistence.Stores) error {
 
-		rp, err := claimKey(ctx, r.Keys, key, domain.HashOf("post-pending", id.String()), domain.ResourceTransaction)
+		rp, err := claimKey(ctx, r.Keys, domain.ScopeSystem, key, domain.HashOf("post-pending", id.String()), domain.ResourceTransaction)
 		if err != nil {
 			return err
 		}
@@ -180,7 +180,7 @@ func (s *Service) postPending(ctx context.Context, id uuid.UUID, key string) (*d
 			}
 		}
 		posted = h
-		return r.Keys.SetResource(ctx, key, h.ID)
+		return r.Keys.SetResource(ctx, domain.ScopeSystem, key, h.ID)
 	})
 	if err != nil {
 		return nil, false, err

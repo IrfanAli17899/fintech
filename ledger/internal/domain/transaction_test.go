@@ -134,6 +134,37 @@ func TestTransaction_Hash_OrderInsensitive(t *testing.T) {
 	}
 }
 
+func TestTransaction_Hash_CoversEveryCallerChoice(t *testing.T) {
+	a, b := uuid.New(), uuid.New()
+	base := validTxn(a, b)
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for name, change := range map[string]func(*Transaction){
+		"parent":        func(x *Transaction) { x.ParentID = ptr(uuid.New()) },
+		"relation":      func(x *Transaction) { x.Relation = ptr(RelationReverses) },
+		"expires_at":    func(x *Transaction) { x.ExpiresAt = &at },
+		"expires_after": func(x *Transaction) { x.ExpiresAfter = time.Hour },
+		"effective_at":  func(x *Transaction) { x.EffectiveAt = &at },
+		"metadata":      func(x *Transaction) { x.Metadata = map[string]string{"k": "v"} },
+	} {
+		x := validTxn(a, b)
+		change(&x)
+		if x.Hash() == base.Hash() {
+			t.Errorf("%s does not change the hash", name)
+		}
+	}
+}
+
+func TestHashOf_NoCraftedCollisions(t *testing.T) {
+	if HashOf("a\x1fb", "c") == HashOf("a", "b\x1fc") {
+		t.Fatal("separator inside a part collides")
+	}
+	x := Transaction{Metadata: map[string]string{"a": "b\x1ec=d"}}
+	y := Transaction{Metadata: map[string]string{"a": "b", "c": "d"}}
+	if x.Hash() == y.Hash() {
+		t.Fatal("metadata values can forge extra tags")
+	}
+}
+
 func TestTransaction_SumsByAccount_RoutesByStatus(t *testing.T) {
 	a, b := uuid.New(), uuid.New()
 

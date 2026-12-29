@@ -65,12 +65,26 @@ CREATE TABLE ledger.balances (
   pending_credits BIGINT NOT NULL DEFAULT 0
 );
 
+-- scope 'api' is callers' keys, 'system' the ledger's own (settle:, expire:,
+-- cancel:, ...): a caller can never claim a key the ledger will need
 CREATE TABLE ledger.idempotency_keys (
-  key           TEXT PRIMARY KEY,
+  scope         TEXT NOT NULL CHECK (scope IN ('api', 'system')),
+  key           TEXT NOT NULL,
   request_hash  TEXT NOT NULL,
   resource_type TEXT NOT NULL,
   resource_id   UUID,                   -- null until the operation completes
-  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (scope, key)
+);
+CREATE INDEX idempotency_keys_api_age_idx ON ledger.idempotency_keys(created_at) WHERE scope = 'api';
+
+-- an internal hold whose expiry failed, so the expirer retries it later
+-- instead of stopping on it; transactions stay immutable
+CREATE TABLE ledger.hold_expiry_failures (
+  transaction_id UUID PRIMARY KEY REFERENCES ledger.transactions(id),
+  attempts       INT NOT NULL,
+  last_error     TEXT NOT NULL,
+  retry_at       TIMESTAMPTZ NOT NULL
 );
 
 -- raw sums per transaction; domain.Summarize derives Remaining and Settlement

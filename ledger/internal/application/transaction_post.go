@@ -23,7 +23,7 @@ func (s *Service) Post(ctx context.Context, t domain.Transaction) (*domain.Trans
 	)
 	err := s.uow.Do(ctx, func(r persistence.Stores) error {
 
-		rp, err := claimKey(ctx, r.Keys, t.IdempotencyKey, t.Hash(), domain.ResourceTransaction)
+		rp, err := claimKey(ctx, r.Keys, domain.ScopeAPI, t.IdempotencyKey, t.Hash(), domain.ResourceTransaction)
 		if err != nil {
 			return err
 		}
@@ -46,7 +46,7 @@ func (s *Service) Post(ctx context.Context, t domain.Transaction) (*domain.Trans
 		if err != nil {
 			return err
 		}
-		return r.Keys.SetResource(ctx, t.IdempotencyKey, created.ID)
+		return r.Keys.SetResource(ctx, domain.ScopeAPI, t.IdempotencyKey, created.ID)
 	})
 	if err != nil {
 		return nil, false, err

@@ -57,7 +57,7 @@ func (s *Service) Void(ctx context.Context, cmd VoidCommand) (*domain.Transactio
 // decides.
 func (s *Service) voidLocked(ctx context.Context, r persistence.Stores, cmd VoidCommand) (*domain.Transaction, bool, error) {
 	hash := domain.HashOf("void", cmd.HoldID.String(), cmd.Reason)
-	rp, err := claimKey(ctx, r.Keys, cmd.IdempotencyKey, hash, domain.ResourceTransaction)
+	rp, err := claimKey(ctx, r.Keys, domain.ScopeFor(cmd.System), cmd.IdempotencyKey, hash, domain.ResourceTransaction)
 	if err != nil {
 		return nil, false, err
 	}
@@ -81,7 +81,7 @@ func (s *Service) voidLocked(ctx context.Context, r persistence.Stores, cmd Void
 		if rail, ok := s.rails.Get(h.Rail); !ok || !rail.Properties().CanCancel {
 			return nil, false, domain.ErrRailCannotCancel(h.ID, h.Rail)
 		}
-		return h, false, r.Keys.SetResource(ctx, cmd.IdempotencyKey, h.ID)
+		return h, false, r.Keys.SetResource(ctx, domain.ScopeFor(cmd.System), cmd.IdempotencyKey, h.ID)
 	}
 
 	var reason *string
@@ -93,7 +93,7 @@ func (s *Service) voidLocked(ctx context.Context, r persistence.Stores, cmd Void
 	}
 	h.Status = domain.TransactionStatusVoided
 	h.StatusReason = reason
-	return h, false, r.Keys.SetResource(ctx, cmd.IdempotencyKey, h.ID)
+	return h, false, r.Keys.SetResource(ctx, domain.ScopeFor(cmd.System), cmd.IdempotencyKey, h.ID)
 }
 
 // cancelAtRail asks the rail to withdraw a pending transfer, outside any lock.

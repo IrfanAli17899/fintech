@@ -229,8 +229,10 @@ func (r *TransactionRepo) Now(ctx context.Context) (time.Time, error) {
 func (r *TransactionRepo) NextExpiredHold(ctx context.Context, now time.Time) (uuid.UUID, bool, error) {
 	var id uuid.UUID
 	err := r.db.QueryRowContext(ctx, `
-		SELECT id FROM ledger.transactions
+		SELECT id FROM ledger.transactions t
 		WHERE status = 'pending' AND expires_at <= $1 AND rail IN ('', 'internal')
+		  AND NOT EXISTS (SELECT 1 FROM ledger.hold_expiry_failures f
+		                  WHERE f.transaction_id = t.id AND f.retry_at > $1)
 		ORDER BY expires_at
 		LIMIT 1
 		FOR UPDATE SKIP LOCKED`, now).Scan(&id)
@@ -241,6 +243,32 @@ func (r *TransactionRepo) NextExpiredHold(ctx context.Context, now time.Time) (u
 		return uuid.Nil, false, errdefs.Internalf(err, "next expired hold")
 	}
 	return id, true, nil
+}
+
+// RecordExpiryFailure notes that expiring a hold failed and when to retry:
+// a minute after the first failure, doubling, at most an hour.
+func (r *TransactionRepo) RecordExpiryFailure(ctx context.Context, id uuid.UUID, cause string) (int, error) {
+	var attempts int
+	err := r.db.QueryRowContext(ctx, `
+		INSERT INTO ledger.hold_expiry_failures (transaction_id, attempts, last_error, retry_at)
+		VALUES ($1, 1, $2, now() + interval '1 minute')
+		ON CONFLICT (transaction_id) DO UPDATE SET
+			attempts   = hold_expiry_failures.attempts + 1,
+			last_error = EXCLUDED.last_error,
+			retry_at   = now() + LEAST(interval '1 minute' * power(2, hold_expiry_failures.attempts), interval '1 hour')
+		RETURNING attempts`, id, cause).Scan(&attempts)
+	if err != nil {
+		return 0, errdefs.Internalf(err, "record expiry failure")
+	}
+	return attempts, nil
+}
+
+// ClearExpiryFailure forgets past failures of a hold that has now expired.
+func (r *TransactionRepo) ClearExpiryFailure(ctx context.Context, id uuid.UUID) error {
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM ledger.hold_expiry_failures WHERE transaction_id = $1`, id); err != nil {
+		return errdefs.Internalf(err, "clear expiry failure")
+	}
+	return nil
 }
 
 // ListByParent returns the direct children of a transaction, oldest first.
