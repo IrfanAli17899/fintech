@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"github.com/irfanali17899/fintech/ledger/codes"
 	"strings"
 	"testing"
 	"time"
@@ -44,46 +45,46 @@ func TestTransaction_Validate(t *testing.T) {
 		{"valid posted", func(*Transaction) {}, ""},
 		{"valid pending", func(x *Transaction) { x.Status = TransactionStatusPending }, ""},
 		{"any product kind is valid", func(x *Transaction) { x.Kind = "pharmacy_sale" }, ""},
-		{"empty kind", func(x *Transaction) { x.Kind = "" }, CodeInvalidTransactionKind},
-		{"blank kind", func(x *Transaction) { x.Kind = "   " }, CodeInvalidTransactionKind},
-		{"control character in kind", func(x *Transaction) { x.Kind = "pay\x00ment" }, CodeInvalidTransactionKind},
-		{"kind too long", func(x *Transaction) { x.Kind = TransactionKind(strings.Repeat("x", 65)) }, CodeInvalidTransactionKind},
-		{"empty status", func(x *Transaction) { x.Status = "" }, CodeInvalidTransactionStatus},
-		{"voided not allowed as input", func(x *Transaction) { x.Status = TransactionStatusVoided }, CodeInvalidTransactionStatus},
-		{"relation without parent", func(x *Transaction) { x.Relation = ptr(RelationReverses) }, CodeRelationWithoutParent},
+		{"empty kind", func(x *Transaction) { x.Kind = "" }, codes.InvalidTransactionKind},
+		{"blank kind", func(x *Transaction) { x.Kind = "   " }, codes.InvalidTransactionKind},
+		{"control character in kind", func(x *Transaction) { x.Kind = "pay\x00ment" }, codes.InvalidTransactionKind},
+		{"kind too long", func(x *Transaction) { x.Kind = TransactionKind(strings.Repeat("x", 65)) }, codes.InvalidTransactionKind},
+		{"empty status", func(x *Transaction) { x.Status = "" }, codes.InvalidTransactionStatus},
+		{"voided not allowed as input", func(x *Transaction) { x.Status = TransactionStatusVoided }, codes.InvalidTransactionStatus},
+		{"relation without parent", func(x *Transaction) { x.Relation = ptr(RelationReverses) }, codes.RelationWithoutParent},
 		{"bad relation", func(x *Transaction) {
 			x.ParentID, x.Relation = ptr(uuid.New()), ptr(TransactionRelation("owns"))
-		}, CodeInvalidRelation},
+		}, codes.InvalidRelation},
 		{"valid relation with parent", func(x *Transaction) {
 			x.ParentID, x.Relation = ptr(uuid.New()), ptr(RelationCaptures)
 		}, ""},
-		{"missing key", func(x *Transaction) { x.IdempotencyKey = "" }, CodeIdempotencyKeyRequired},
-		{"one entry", func(x *Transaction) { x.Entries = x.Entries[:1] }, CodeTooFewEntries},
-		{"bad direction", func(x *Transaction) { x.Entries[0].Direction = "up" }, CodeInvalidEntryDirection},
-		{"zero amount", func(x *Transaction) { x.Entries[0].Amount = 0 }, CodeInvalidAmount},
-		{"negative amount", func(x *Transaction) { x.Entries[1].Amount = -5 }, CodeInvalidAmount},
+		{"missing key", func(x *Transaction) { x.IdempotencyKey = "" }, codes.IdempotencyKeyRequired},
+		{"one entry", func(x *Transaction) { x.Entries = x.Entries[:1] }, codes.TooFewEntries},
+		{"bad direction", func(x *Transaction) { x.Entries[0].Direction = "up" }, codes.InvalidEntryDirection},
+		{"zero amount", func(x *Transaction) { x.Entries[0].Amount = 0 }, codes.InvalidAmount},
+		{"negative amount", func(x *Transaction) { x.Entries[1].Amount = -5 }, codes.InvalidAmount},
 		{"amount too large", func(x *Transaction) {
 			x.Entries[0].Amount, x.Entries[1].Amount = MaxEntryAmount+1, MaxEntryAmount+1
-		}, CodeAmountTooLarge},
-		{"unbalanced", func(x *Transaction) { x.Entries[1].Amount = 999 }, CodeTransactionUnbalanced},
+		}, codes.AmountTooLarge},
+		{"unbalanced", func(x *Transaction) { x.Entries[1].Amount = 999 }, codes.TransactionUnbalanced},
 		{"account on both sides", func(x *Transaction) {
 			x.Entries = []Entry{
 				entry(a, 300, EntryDirectionDebit), entry(a, 200, EntryDirectionCredit),
 				entry(uuid.New(), 100, EntryDirectionCredit),
 			}
-		}, CodeDuplicateAccount},
+		}, codes.DuplicateAccount},
 		{"account twice on one side", func(x *Transaction) {
 			x.Entries = []Entry{
 				entry(a, 100, EntryDirectionDebit), entry(a, 100, EntryDirectionDebit),
 				entry(b, 200, EntryDirectionCredit),
 			}
-		}, CodeDuplicateAccount},
+		}, codes.DuplicateAccount},
 		{"too many entries", func(x *Transaction) {
 			x.Entries = []Entry{entry(a, MaxEntries, EntryDirectionDebit)}
 			for range MaxEntries {
 				x.Entries = append(x.Entries, entry(uuid.New(), 1, EntryDirectionCredit))
 			}
-		}, CodeTooManyEntries},
+		}, codes.TooManyEntries},
 		{"three legs balanced", func(x *Transaction) {
 			x.Entries = []Entry{
 				entry(a, 1000, EntryDirectionDebit),
@@ -309,8 +310,8 @@ func TestCheckEffectiveAt(t *testing.T) {
 		{"now", now, ""},
 		{"three days back", now.AddDate(0, 0, -3), ""},
 		{"within clock skew ahead", now.Add(30 * time.Second), ""},
-		{"tomorrow", now.Add(24 * time.Hour), CodeEffectiveAtInFuture},
-		{"past the limit", now.Add(-max - time.Hour), CodeEffectiveAtTooOld},
+		{"tomorrow", now.Add(24 * time.Hour), codes.EffectiveAtInFuture},
+		{"past the limit", now.Add(-max - time.Hour), codes.EffectiveAtTooOld},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			err := CheckEffectiveAt(c.effective, now, max)

@@ -12,23 +12,13 @@ func (s *Service) GetAccount(ctx context.Context, id uuid.UUID) (*domain.Account
 }
 
 func (s *Service) GetAccountBalance(ctx context.Context, id uuid.UUID) (*domain.Balance, error) {
-	acc, err := s.stores.Accounts.GetByID(ctx, id)
-
+	acc, sums, asOf, err := s.stores.Balances.GetBalance(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-
-	sums, asOf, err := s.stores.Balances.GetBalance(ctx, id)
-
-	if err != nil {
-		return nil, err
-	}
-
-	b := acc.Type.Balance(*sums)
+	b := acc.Type.Balance(sums)
 	b.AccountID, b.Currency, b.AsOf = id, acc.Currency, asOf
-
 	return &b, nil
-
 }
 
 func (s *Service) ListByOwner(ctx context.Context, ownerType domain.OwnerType, ownerID string) ([]domain.Account, error) {

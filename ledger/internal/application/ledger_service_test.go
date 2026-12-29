@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/irfanali17899/fintech/ledger/codes"
 	"math"
 	"os"
 	"strings"
@@ -234,7 +235,7 @@ func TestPost_UnknownAccount(t *testing.T) {
 	f := setup(t)
 	cash := f.account(t, domain.AccountAsset)
 	_, _, err := f.svc.Post(f.ctx, transfer(cash, uuid.New(), 100, uuid.NewString()))
-	if !errdefs.Is(err, domain.CodeAccountNotFound) {
+	if !errdefs.Is(err, codes.AccountNotFound) {
 		t.Fatalf("want ACCOUNT_NOT_FOUND, got %v", err)
 	}
 }
@@ -247,7 +248,7 @@ func TestPost_CurrencyMismatch(t *testing.T) {
 	})
 	must(t, err)
 	_, _, err = f.svc.Post(f.ctx, transfer(pkr, usd.ID, 100, uuid.NewString()))
-	if !errdefs.Is(err, domain.CodeCurrencyMismatch) {
+	if !errdefs.Is(err, codes.CurrencyMismatch) {
 		t.Fatalf("want CURRENCY_MISMATCH, got %v", err)
 	}
 }
@@ -283,7 +284,7 @@ func TestPost_KeyReusedWithDifferentPayload(t *testing.T) {
 
 	f.post(t, transfer(cash, ali, 100, key))
 	_, _, err := f.svc.Post(f.ctx, transfer(cash, ali, 101, key))
-	if !errdefs.Is(err, domain.CodeIdempotencyKeyReused) {
+	if !errdefs.Is(err, codes.IdempotencyKeyReused) {
 		t.Fatalf("want IDEMPOTENCY_KEY_REUSED, got %v", err)
 	}
 }
@@ -332,7 +333,7 @@ func TestPost_InsufficientFunds(t *testing.T) {
 
 	f.post(t, transfer(cash, ali, 1000, uuid.NewString()))
 	_, _, err := f.svc.Post(f.ctx, transfer(ali, sara, 1001, uuid.NewString()))
-	if !errdefs.Is(err, domain.CodeInsufficientFunds) {
+	if !errdefs.Is(err, codes.InsufficientFunds) {
 		t.Fatalf("want INSUFFICIENT_FUNDS, got %v", err)
 	}
 	if b := f.balance(t, ali); b.Posted != 1000 {
@@ -372,7 +373,7 @@ func TestPost_ConcurrentTransfersCannotOverdraw(t *testing.T) {
 			switch {
 			case err == nil:
 				ok++
-			case errdefs.Is(err, domain.CodeInsufficientFunds):
+			case errdefs.Is(err, codes.InsufficientFunds):
 				bad++
 			default:
 				t.Errorf("unexpected error: %v", err)
@@ -463,7 +464,7 @@ func TestReverse_PartialThenRest(t *testing.T) {
 	}
 
 	_, _, err = f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: pay.ID, Amount: 1, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, domain.CodeReversalExceedsOriginal) {
+	if !errdefs.Is(err, codes.ReversalExceedsOriginal) {
 		t.Fatalf("want REVERSAL_EXCEEDS_ORIGINAL, got %v", err)
 	}
 	f.verifyClean(t)
@@ -478,14 +479,14 @@ func TestReverse_ExceedsOriginal(t *testing.T) {
 	pay := f.post(t, transfer(ali, sara, 100, uuid.NewString()))
 
 	_, _, err := f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: pay.ID, Amount: 101, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, domain.CodeReversalExceedsOriginal) {
+	if !errdefs.Is(err, codes.ReversalExceedsOriginal) {
 		t.Fatalf("want REVERSAL_EXCEEDS_ORIGINAL, got %v", err)
 	}
 	_, _, err = f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: pay.ID, Amount: 40, IdempotencyKey: uuid.NewString()})
 	must(t, err)
 	// reversed+amount would wrap past MaxInt64 and look small
 	_, _, err = f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: pay.ID, Amount: math.MaxInt64 - 20, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, domain.CodeReversalExceedsOriginal) {
+	if !errdefs.Is(err, codes.ReversalExceedsOriginal) {
 		t.Fatalf("overflowing amount: want REVERSAL_EXCEEDS_ORIGINAL, got %v", err)
 	}
 	f.verifyClean(t)
@@ -514,7 +515,7 @@ func TestReverse_ConcurrentPartialsCannotExceed(t *testing.T) {
 			switch {
 			case err == nil:
 				ok++
-			case errdefs.Is(err, domain.CodeReversalExceedsOriginal):
+			case errdefs.Is(err, codes.ReversalExceedsOriginal):
 				bad++
 			default:
 				t.Errorf("unexpected: %v", err)
@@ -578,7 +579,7 @@ func TestPost_HoldThenOverdrawRejected(t *testing.T) {
 	f.post(t, hold(ali, sara, 500, uuid.NewString()))
 
 	_, _, err := f.svc.Post(f.ctx, transfer(ali, sara, 600, uuid.NewString()))
-	if !errdefs.Is(err, domain.CodeInsufficientFunds) {
+	if !errdefs.Is(err, codes.InsufficientFunds) {
 		t.Fatalf("want INSUFFICIENT_FUNDS, got %v", err)
 	}
 	f.post(t, transfer(ali, sara, 400, uuid.NewString()))
@@ -609,7 +610,7 @@ func TestPost_ConcurrentHoldsCannotOverReserve(t *testing.T) {
 			switch {
 			case err == nil:
 				ok++
-			case errdefs.Is(err, domain.CodeInsufficientFunds):
+			case errdefs.Is(err, codes.InsufficientFunds):
 				bad++
 			default:
 				t.Errorf("unexpected: %v", err)
@@ -729,7 +730,7 @@ func TestCapture_ExceedsHold(t *testing.T) {
 	h := f.post(t, hold(ali, shop, 500, uuid.NewString()))
 
 	_, _, err := f.svc.Capture(f.ctx, application.CaptureCommand{HoldID: h.ID, Amount: 501, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, domain.CodeCaptureExceedsHold) {
+	if !errdefs.Is(err, codes.CaptureExceedsHold) {
 		t.Fatalf("want CAPTURE_EXCEEDS_HOLD, got %v", err)
 	}
 	if b := f.balance(t, ali); b.PendingOut != 500 {
@@ -746,11 +747,11 @@ func TestCapture_NotPending(t *testing.T) {
 	posted := f.post(t, transfer(ali, shop, 100, uuid.NewString()))
 
 	_, _, err := f.svc.Capture(f.ctx, application.CaptureCommand{HoldID: posted.ID, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, domain.CodeTransactionNotPending) {
+	if !errdefs.Is(err, codes.TransactionNotPending) {
 		t.Fatalf("capture posted: want TRANSACTION_NOT_PENDING, got %v", err)
 	}
 	_, _, err = f.svc.Void(f.ctx, application.VoidCommand{HoldID: posted.ID, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, domain.CodeTransactionNotPending) {
+	if !errdefs.Is(err, codes.TransactionNotPending) {
 		t.Fatalf("void posted: want TRANSACTION_NOT_PENDING, got %v", err)
 	}
 }
@@ -776,7 +777,7 @@ func TestVoid_ReleasesHold(t *testing.T) {
 		t.Fatalf("shop after void: %+v", s)
 	}
 	_, _, err = f.svc.Capture(f.ctx, application.CaptureCommand{HoldID: h.ID, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, domain.CodeTransactionNotPending) {
+	if !errdefs.Is(err, codes.TransactionNotPending) {
 		t.Fatalf("want TRANSACTION_NOT_PENDING, got %v", err)
 	}
 	f.verifyClean(t)
@@ -826,7 +827,7 @@ func TestCapture_ConcurrentCapturesOnlyOneWins(t *testing.T) {
 			switch {
 			case err == nil:
 				ok++
-			case errdefs.Is(err, domain.CodeTransactionNotPending):
+			case errdefs.Is(err, codes.TransactionNotPending):
 				bad++
 			default:
 				t.Errorf("unexpected: %v", err)
@@ -869,7 +870,7 @@ func TestCapture_TwiceThenExhausted(t *testing.T) {
 		t.Fatalf("shop: %+v", s)
 	}
 	_, _, err = f.svc.Capture(f.ctx, application.CaptureCommand{HoldID: h.ID, Amount: 1, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, domain.CodeTransactionNotPending) {
+	if !errdefs.Is(err, codes.TransactionNotPending) {
 		t.Fatalf("want TRANSACTION_NOT_PENDING, got %v", err)
 	}
 	f.verifyClean(t)
@@ -1102,7 +1103,7 @@ func TestPost_UnknownRail(t *testing.T) {
 	x := transfer(cash, ali, 100, uuid.NewString())
 	x.Rail = "carrier-pigeon"
 	_, _, err := f.svc.Post(f.ctx, x)
-	if !errdefs.Is(err, domain.CodeUnknownRail) {
+	if !errdefs.Is(err, codes.UnknownRail) {
 		t.Fatalf("want UNKNOWN_RAIL, got %v", err)
 	}
 }
@@ -1157,7 +1158,7 @@ func TestPost_RailFailureRejects(t *testing.T) {
 	x := transfer(cash, ali, 100, uuid.NewString())
 	x.Rail = "fake"
 	_, _, err := f.svc.Post(f.ctx, x)
-	if !errdefs.Is(err, domain.CodeRailFailed) {
+	if !errdefs.Is(err, codes.RailFailed) {
 		t.Fatalf("want RAIL_FAILED, got %v", err)
 	}
 	if b := f.balance(t, ali); b.Posted != 0 || b.PendingIn != 0 {
@@ -1174,7 +1175,7 @@ func TestPost_RejectedPostNeverReachesRail(t *testing.T) {
 	x := transfer(ali, shop, 100, uuid.NewString())
 	x.Rail = "fake"
 	_, _, err := f.svc.Post(f.ctx, x)
-	if !errdefs.Is(err, domain.CodeInsufficientFunds) {
+	if !errdefs.Is(err, codes.InsufficientFunds) {
 		t.Fatalf("want INSUFFICIENT_FUNDS before the rail is asked, got %v", err)
 	}
 }
@@ -1194,7 +1195,7 @@ func TestReverse_IrreversibleRailRejected(t *testing.T) {
 	posted := f.post(t, x)
 
 	_, _, err := f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: posted.ID, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, domain.CodeRailNotReversible) {
+	if !errdefs.Is(err, codes.RailNotReversible) {
 		t.Fatalf("want RAIL_NOT_REVERSIBLE, got %v", err)
 	}
 }
@@ -1215,7 +1216,7 @@ func TestReverse_RailRefusalLeavesReservationForReconciler(t *testing.T) {
 	posted := f.post(t, x)
 
 	refund, _, err := f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: posted.ID, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, domain.CodeRailFailed) {
+	if !errdefs.Is(err, codes.RailFailed) {
 		t.Fatalf("want RAIL_FAILED, got %v", err)
 	}
 	// the pending refund was committed before the rail was asked; it stays
@@ -1248,7 +1249,7 @@ func TestPost_RaastIsImmediateAndFinal(t *testing.T) {
 	}
 
 	_, _, err := f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: got.ID, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, domain.CodeRailNotReversible) {
+	if !errdefs.Is(err, codes.RailNotReversible) {
 		t.Fatalf("want RAIL_NOT_REVERSIBLE, got %v", err)
 	}
 }
@@ -1259,7 +1260,7 @@ func TestPost_PendingOnInstantRailIsRefused(t *testing.T) {
 	ali := f.account(t, domain.AccountLiability)
 	x := hold(cash, ali, 100, uuid.NewString())
 	x.Kind, x.Rail = kindTopup, "raast"
-	if _, _, err := f.svc.Post(f.ctx, x); !errdefs.Is(err, domain.CodePendingOnInstantRail) {
+	if _, _, err := f.svc.Post(f.ctx, x); !errdefs.Is(err, codes.PendingOnInstantRail) {
 		t.Fatalf("want PENDING_ON_INSTANT_RAIL, got %v", err)
 	}
 	if b := f.balance(t, ali); b.PendingIn != 0 {
@@ -1281,7 +1282,7 @@ func TestPost_RTPRailRejectsWrongCurrency(t *testing.T) {
 	x := transfer(usdCash.ID, usdAli.ID, 100, uuid.NewString())
 	x.Kind, x.Rail = kindTopup, "raast"
 	_, _, err = f.svc.Post(f.ctx, x)
-	if !errdefs.Is(err, domain.CodeRailFailed) {
+	if !errdefs.Is(err, codes.RailFailed) {
 		t.Fatalf("want RAIL_FAILED, got %v", err)
 	}
 }
@@ -1303,7 +1304,7 @@ func TestVoidAndCapture_RailManagedHold(t *testing.T) {
 
 	// capture is the rail's job
 	_, _, err := f.svc.Capture(f.ctx, application.CaptureCommand{HoldID: h.ID, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, domain.CodeRailManagedHold) {
+	if !errdefs.Is(err, codes.RailManagedHold) {
 		t.Fatalf("capture: want RAIL_MANAGED_HOLD, got %v", err)
 	}
 	// void goes through the rail's cancel: the hold comes back still pending
@@ -1384,7 +1385,7 @@ func TestOutcomes_SettledSwiftIsFinal(t *testing.T) {
 		t.Fatalf("children = %d", len(kids))
 	}
 	_, _, err = f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: kids[0].ID, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, domain.CodeRailNotReversible) {
+	if !errdefs.Is(err, codes.RailNotReversible) {
 		t.Fatalf("want RAIL_NOT_REVERSIBLE, got %v", err)
 	}
 }
@@ -1428,7 +1429,7 @@ func TestOutcomes_SwiftHoldCannotBeCancelled(t *testing.T) {
 	h := f.post(t, x)
 
 	_, _, err := f.svc.Void(f.ctx, application.VoidCommand{HoldID: h.ID, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, domain.CodeRailCannotCancel) {
+	if !errdefs.Is(err, codes.RailCannotCancel) {
 		t.Fatalf("want RAIL_CANNOT_CANCEL, got %v", err)
 	}
 }
@@ -1458,7 +1459,7 @@ func TestOutcomes_CardRefundsArePendingThenSettle(t *testing.T) {
 	}
 	// pending refunds already count: a third that would exceed is rejected
 	_, _, err = f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: settled.ID, Amount: 1500, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, domain.CodeReversalExceedsOriginal) {
+	if !errdefs.Is(err, codes.ReversalExceedsOriginal) {
 		t.Fatalf("want REVERSAL_EXCEEDS_ORIGINAL, got %v", err)
 	}
 
@@ -1551,7 +1552,7 @@ func TestOutcomes_SwiftVoidRefusalDoesNotSpendKey(t *testing.T) {
 	cmd := application.VoidCommand{HoldID: h.ID, IdempotencyKey: uuid.NewString()}
 	for i := 0; i < 2; i++ {
 		// a spent key would replay the hold with no error on the second call
-		if _, _, err := f.svc.Void(f.ctx, cmd); !errdefs.Is(err, domain.CodeRailCannotCancel) {
+		if _, _, err := f.svc.Void(f.ctx, cmd); !errdefs.Is(err, codes.RailCannotCancel) {
 			t.Fatalf("call %d: want RAIL_CANNOT_CANCEL, got %v", i+1, err)
 		}
 	}
@@ -1566,7 +1567,7 @@ func TestOutcomes_CancelLosingToSettlementIsAConflict(t *testing.T) {
 	must(t, rail.Settle(f.ctx, h.RailRef))
 
 	_, _, err := f.svc.Void(f.ctx, application.VoidCommand{HoldID: h.ID, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, domain.CodeHoldAlreadySettling) {
+	if !errdefs.Is(err, codes.HoldAlreadySettling) {
 		t.Fatalf("want HOLD_ALREADY_SETTLING, got %v", err)
 	}
 	if st := f.applyAll(t, time.Now()); st.Settled != 1 || st.Diverged != 0 {
@@ -1594,7 +1595,7 @@ func TestVoid_ReplayAfterRailTimeoutAsksAgain(t *testing.T) {
 	h := f.post(t, x)
 
 	cmd := application.VoidCommand{HoldID: h.ID, IdempotencyKey: uuid.NewString()}
-	if _, _, err := f.svc.Void(f.ctx, cmd); !errdefs.Is(err, domain.CodeRailFailed) {
+	if _, _, err := f.svc.Void(f.ctx, cmd); !errdefs.Is(err, codes.RailFailed) {
 		t.Fatalf("first call: want RAIL_FAILED, got %v", err)
 	}
 	got, replayed, err := f.svc.Void(f.ctx, cmd)
@@ -1620,7 +1621,7 @@ func TestReverse_ReplayAfterRailTimeoutAsksAgain(t *testing.T) {
 	posted := f.post(t, x)
 
 	cmd := application.ReverseCommand{Kind: string(kindRefund), OriginalID: posted.ID, IdempotencyKey: uuid.NewString()}
-	if _, _, err := f.svc.Reverse(f.ctx, cmd); !errdefs.Is(err, domain.CodeRailFailed) {
+	if _, _, err := f.svc.Reverse(f.ctx, cmd); !errdefs.Is(err, codes.RailFailed) {
 		t.Fatalf("first call: want RAIL_FAILED, got %v", err)
 	}
 	got, replayed, err := f.svc.Reverse(f.ctx, cmd)
@@ -1686,7 +1687,7 @@ func TestRefund_SettledRefundsKeepCounting(t *testing.T) {
 	f.post(t, transfer(cash, ali, 10000, uuid.NewString()))
 
 	_, _, err = f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: settled.ID, Amount: 1001, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, domain.CodeReversalExceedsOriginal) {
+	if !errdefs.Is(err, codes.ReversalExceedsOriginal) {
 		t.Fatalf("5000 settled, 4000 refunded: 1001 more must be rejected, got %v", err)
 	}
 	_, _, err = f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: settled.ID, IdempotencyKey: uuid.NewString()})
@@ -1702,7 +1703,7 @@ func TestVoid_PendingRefundChildCannotBeCancelled(t *testing.T) {
 	r, _, err := f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: settled.ID, Amount: 500, IdempotencyKey: uuid.NewString()})
 	must(t, err)
 	_, _, err = f.svc.Void(f.ctx, application.VoidCommand{HoldID: r.ID, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, domain.CodeRailCannotCancel) {
+	if !errdefs.Is(err, codes.RailCannotCancel) {
 		t.Fatalf("want RAIL_CANNOT_CANCEL, got %v", err)
 	}
 }
@@ -1905,7 +1906,7 @@ func TestReconcile_RefundNeverSent(t *testing.T) {
 	posted := f.post(t, x)
 
 	child, _, err := f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: posted.ID, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, domain.CodeRailFailed) {
+	if !errdefs.Is(err, codes.RailFailed) {
 		t.Fatalf("want RAIL_FAILED, got %v", err)
 	}
 	if fs := f.reconcileLater(t, "", child.ID); !hasFinding(fs, domain.FindingDivergence, domain.ReasonRefundNeverSent) {
@@ -1976,14 +1977,14 @@ func TestWrites_RequireIdempotencyKey(t *testing.T) {
 	// two keyless writes on different holds: the second must not look like a
 	// reuse of the first
 	for _, id := range []uuid.UUID{h1.ID, h2.ID} {
-		if _, _, err := f.svc.Capture(f.ctx, application.CaptureCommand{HoldID: id}); !errdefs.Is(err, domain.CodeIdempotencyKeyRequired) {
+		if _, _, err := f.svc.Capture(f.ctx, application.CaptureCommand{HoldID: id}); !errdefs.Is(err, codes.IdempotencyKeyRequired) {
 			t.Fatalf("capture: want IDEMPOTENCY_KEY_REQUIRED, got %v", err)
 		}
-		if _, _, err := f.svc.Void(f.ctx, application.VoidCommand{HoldID: id}); !errdefs.Is(err, domain.CodeIdempotencyKeyRequired) {
+		if _, _, err := f.svc.Void(f.ctx, application.VoidCommand{HoldID: id}); !errdefs.Is(err, codes.IdempotencyKeyRequired) {
 			t.Fatalf("void: want IDEMPOTENCY_KEY_REQUIRED, got %v", err)
 		}
 	}
-	if _, _, err := f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: posted.ID}); !errdefs.Is(err, domain.CodeIdempotencyKeyRequired) {
+	if _, _, err := f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: posted.ID}); !errdefs.Is(err, codes.IdempotencyKeyRequired) {
 		t.Fatalf("reverse: want IDEMPOTENCY_KEY_REQUIRED, got %v", err)
 	}
 }
@@ -2026,7 +2027,7 @@ func TestCapture_FinalReleasesTheRest(t *testing.T) {
 	if got.Status != domain.TransactionStatusVoided || got.Summary.Settlement != domain.SettlementPartiallySettled {
 		t.Fatalf("hold must be closed as partially settled: %s %s", got.Status, got.Summary.Settlement)
 	}
-	if _, _, err := f.svc.Capture(f.ctx, application.CaptureCommand{HoldID: h.ID, Amount: 100, IdempotencyKey: uuid.NewString()}); !errdefs.Is(err, domain.CodeTransactionNotPending) {
+	if _, _, err := f.svc.Capture(f.ctx, application.CaptureCommand{HoldID: h.ID, Amount: 100, IdempotencyKey: uuid.NewString()}); !errdefs.Is(err, codes.TransactionNotPending) {
 		t.Fatalf("a closed hold cannot be captured again, got %v", err)
 	}
 
@@ -2036,7 +2037,7 @@ func TestCapture_FinalReleasesTheRest(t *testing.T) {
 		t.Fatalf("retry must replay the capture: replayed=%v", replayed)
 	}
 	cmd.Final = false
-	if _, _, err := f.svc.Capture(f.ctx, cmd); !errdefs.Is(err, domain.CodeIdempotencyKeyReused) {
+	if _, _, err := f.svc.Capture(f.ctx, cmd); !errdefs.Is(err, codes.IdempotencyKeyReused) {
 		t.Fatalf("same key, different Final: want IDEMPOTENCY_KEY_REUSED, got %v", err)
 	}
 	f.verifyClean(t)
@@ -2051,7 +2052,7 @@ func TestCapture_OverCaptureIsRejected(t *testing.T) {
 	h := f.post(t, hold(ali, shop, 500, uuid.NewString()))
 
 	_, _, err := f.svc.Capture(f.ctx, application.CaptureCommand{HoldID: h.ID, Amount: 600, Final: true, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, domain.CodeCaptureExceedsHold) {
+	if !errdefs.Is(err, codes.CaptureExceedsHold) {
 		t.Fatalf("want CAPTURE_EXCEEDS_HOLD, got %v", err)
 	}
 	if b := f.balance(t, ali); b.PendingOut != 500 {
@@ -2219,12 +2220,12 @@ func TestDescriptionAndMetadata(t *testing.T) {
 
 	long := transfer(cash, ali, 1, uuid.NewString())
 	long.Description = strings.Repeat("x", domain.MaxDescription+1)
-	if _, _, err := f.svc.Post(f.ctx, long); !errdefs.Is(err, domain.CodeDescriptionTooLong) {
+	if _, _, err := f.svc.Post(f.ctx, long); !errdefs.Is(err, codes.DescriptionTooLong) {
 		t.Fatalf("want DESCRIPTION_TOO_LONG, got %v", err)
 	}
 	tags := transfer(cash, ali, 1, uuid.NewString())
 	tags.Metadata = map[string]string{"": "empty key"}
-	if _, _, err := f.svc.Post(f.ctx, tags); !errdefs.Is(err, domain.CodeInvalidMetadata) {
+	if _, _, err := f.svc.Post(f.ctx, tags); !errdefs.Is(err, codes.InvalidMetadata) {
 		t.Fatalf("want INVALID_METADATA, got %v", err)
 	}
 }
@@ -2238,12 +2239,12 @@ func TestKeyReusedWithADifferentRequestIsRefused(t *testing.T) {
 
 	again := transfer(cash, ali, 100, key)
 	again.Description = "now with a description"
-	if _, _, err := f.svc.Post(f.ctx, again); !errdefs.Is(err, domain.CodeIdempotencyKeyReused) {
+	if _, _, err := f.svc.Post(f.ctx, again); !errdefs.Is(err, codes.IdempotencyKeyReused) {
 		t.Fatalf("different description: want IDEMPOTENCY_KEY_REUSED, got %v", err)
 	}
 	other := transfer(cash, ali, 100, key)
 	other.Rail = "card" // same money, different rail: a different request
-	if _, _, err := f.svc.Post(f.ctx, other); !errdefs.Is(err, domain.CodeIdempotencyKeyReused) {
+	if _, _, err := f.svc.Post(f.ctx, other); !errdefs.Is(err, codes.IdempotencyKeyReused) {
 		t.Fatalf("different rail: want IDEMPOTENCY_KEY_REUSED, got %v", err)
 	}
 	if _, replayed, err := f.svc.Post(f.ctx, transfer(cash, ali, 100, key)); err != nil || !replayed {
@@ -2281,7 +2282,7 @@ func TestHistoryFilters(t *testing.T) {
 	if recent.Entries[0].Amount != 50 {
 		t.Fatalf("from filter: %+v", recent.Entries[0])
 	}
-	if _, err := f.svc.History(f.ctx, ali, domain.HistoryFilter{From: &mid, To: &mid}); !errdefs.Is(err, domain.CodeInvalidDateRange) {
+	if _, err := f.svc.History(f.ctx, ali, domain.HistoryFilter{From: &mid, To: &mid}); !errdefs.Is(err, codes.InvalidDateRange) {
 		t.Fatalf("empty range: want INVALID_DATE_RANGE, got %v", err)
 	}
 }
@@ -2316,13 +2317,13 @@ func TestEffectiveAt(t *testing.T) {
 	future := now.Add(24 * time.Hour)
 	ahead := transfer(cash, ali, 1, uuid.NewString())
 	ahead.EffectiveAt = &future
-	if _, _, err := f.svc.Post(f.ctx, ahead); !errdefs.Is(err, domain.CodeEffectiveAtInFuture) {
+	if _, _, err := f.svc.Post(f.ctx, ahead); !errdefs.Is(err, codes.EffectiveAtInFuture) {
 		t.Fatalf("future: want EFFECTIVE_AT_IN_FUTURE, got %v", err)
 	}
 	ancient := now.Add(-application.DefaultPolicy.MaxBackdate - time.Hour)
 	old := transfer(cash, ali, 1, uuid.NewString())
 	old.EffectiveAt = &ancient
-	if _, _, err := f.svc.Post(f.ctx, old); !errdefs.Is(err, domain.CodeEffectiveAtTooOld) {
+	if _, _, err := f.svc.Post(f.ctx, old); !errdefs.Is(err, codes.EffectiveAtTooOld) {
 		t.Fatalf("too old: want EFFECTIVE_AT_TOO_OLD, got %v", err)
 	}
 	f.verifyClean(t)
@@ -2343,7 +2344,7 @@ func TestPost_KindIsProductOwned(t *testing.T) {
 
 	x = transfer(cash, ali, 100, uuid.NewString())
 	x.Kind = ""
-	if _, _, err := f.svc.Post(f.ctx, x); !errdefs.Is(err, domain.CodeInvalidTransactionKind) {
+	if _, _, err := f.svc.Post(f.ctx, x); !errdefs.Is(err, codes.InvalidTransactionKind) {
 		t.Fatalf("want INVALID_TRANSACTION_KIND, got %v", err)
 	}
 }
@@ -2445,7 +2446,7 @@ func TestIdempotencyKeyLength(t *testing.T) {
 	f := setup(t)
 	cash := f.account(t, domain.AccountAsset)
 	ali := f.account(t, domain.AccountLiability)
-	if _, _, err := f.svc.Post(f.ctx, transfer(cash, ali, 1, strings.Repeat("k", domain.MaxIdempotencyKey+1))); !errdefs.Is(err, domain.CodeIdempotencyKeyTooLong) {
+	if _, _, err := f.svc.Post(f.ctx, transfer(cash, ali, 1, strings.Repeat("k", domain.MaxIdempotencyKey+1))); !errdefs.Is(err, codes.IdempotencyKeyTooLong) {
 		t.Fatalf("want IDEMPOTENCY_KEY_TOO_LONG, got %v", err)
 	}
 }
@@ -2453,7 +2454,7 @@ func TestIdempotencyKeyLength(t *testing.T) {
 func TestHistory_UnknownAccount(t *testing.T) {
 	f := setup(t)
 	_, err := f.svc.History(f.ctx, uuid.New(), domain.HistoryFilter{Limit: 10})
-	if !errdefs.Is(err, domain.CodeAccountNotFound) {
+	if !errdefs.Is(err, codes.AccountNotFound) {
 		t.Fatalf("want ACCOUNT_NOT_FOUND, got %v", err)
 	}
 }

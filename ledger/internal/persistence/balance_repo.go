@@ -3,6 +3,7 @@ package persistence
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,19 +27,27 @@ const balanceColumns = `account_id, ` + sumColumns + `, updated_at`
 
 // GetBalance returns an account's cached sums and the database time they were
 // read at; an account with no balance row yet reads as zero.
-func (r *BalanceRepo) GetBalance(ctx context.Context, accountID uuid.UUID) (*domain.AccountSums, time.Time, error) {
+// GetBalance reads an account with its cached sums and the database's time,
+// in one query, so the three agree.
+func (r *BalanceRepo) GetBalance(ctx context.Context, accountID uuid.UUID) (domain.Account, domain.AccountSums, time.Time, error) {
+	acc := domain.Account{ID: accountID}
 	var s domain.AccountSums
 	var asOf time.Time
 	err := r.db.QueryRowContext(ctx, `
-		SELECT COALESCE(b.debits, 0), COALESCE(b.credits, 0),
-		       COALESCE(b.pending_debits, 0), COALESCE(b.pending_credits, 0), n.as_of
-		FROM (SELECT now() AS as_of) n
-		LEFT JOIN ledger.balances b ON b.account_id = $1`,
-		accountID).Scan(&s.Debits, &s.Credits, &s.PendingDebits, &s.PendingCredits, &asOf)
-	if err != nil {
-		return nil, asOf, errdefs.Internalf(err, "get account balance")
+		SELECT a.type, a.currency,
+		       COALESCE(b.debits, 0), COALESCE(b.credits, 0),
+		       COALESCE(b.pending_debits, 0), COALESCE(b.pending_credits, 0), now()
+		FROM ledger.accounts a
+		LEFT JOIN ledger.balances b ON b.account_id = a.id
+		WHERE a.id = $1`,
+		accountID).Scan(&acc.Type, &acc.Currency, &s.Debits, &s.Credits, &s.PendingDebits, &s.PendingCredits, &asOf)
+	if errors.Is(err, sql.ErrNoRows) {
+		return acc, s, asOf, domain.ErrAccountNotFound(accountID)
 	}
-	return &s, asOf, nil
+	if err != nil {
+		return acc, s, asOf, errdefs.Internalf(err, "get account balance")
+	}
+	return acc, s, asOf, nil
 }
 
 func (r *BalanceRepo) Apply(ctx context.Context, accountID uuid.UUID, s domain.AccountSums) error {

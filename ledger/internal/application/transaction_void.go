@@ -37,12 +37,6 @@ func (s *Service) Void(ctx context.Context, cmd VoidCommand) (*domain.Transactio
 	if err != nil {
 		return nil, false, err
 	}
-	if !replayed {
-		// the locked row carries no summary; return what a read would show
-		if voided, err = s.loadTransaction(ctx, s.stores.Transactions, s.stores.Entries, voided.ID); err != nil {
-			return nil, false, err
-		}
-	}
 	if !cmd.System && voided.RailBacked() && voided.Status == domain.TransactionStatusPending {
 		if err := s.cancelAtRail(ctx, voided); err != nil {
 			return voided, replayed, err
@@ -57,18 +51,27 @@ func (s *Service) Void(ctx context.Context, cmd VoidCommand) (*domain.Transactio
 // decides.
 func (s *Service) voidLocked(ctx context.Context, r persistence.Stores, cmd VoidCommand) (*domain.Transaction, bool, error) {
 	hash := domain.HashOf("void", cmd.HoldID.String(), cmd.Reason)
-	rp, err := claimKey(ctx, r.Keys, domain.ScopeFor(cmd.System), cmd.IdempotencyKey, hash, domain.ResourceTransaction)
-	if err != nil {
-		return nil, false, err
-	}
-	if rp != nil {
-		t, err := s.loadTransaction(ctx, r.Transactions, r.Entries, rp.ResourceID)
-		return t, true, err
-	}
+	return s.claimed(ctx, r, domain.ScopeFor(cmd.System), cmd.IdempotencyKey, hash, func() (*domain.Transaction, error) {
+		h, err := s.void(ctx, r, cmd)
+		if err != nil {
+			return nil, err
+		}
+		// the locked row carries no summary; add what a read would show, from
+		// the same transaction
+		raw, err := r.Transactions.Summary(ctx, h.ID)
+		if err != nil {
+			return nil, err
+		}
+		h.Summary = domain.Summarize(h.Status, raw)
+		return h, nil
+	})
+}
 
+// void checks a hold can go and, unless its rail decides, releases it.
+func (s *Service) void(ctx context.Context, r persistence.Stores, cmd VoidCommand) (*domain.Transaction, error) {
 	h, err := s.lockPending(ctx, r, cmd.HoldID)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 
 	if h.RailBacked() && !cmd.System {
@@ -76,12 +79,12 @@ func (s *Service) voidLocked(ctx context.Context, r persistence.Stores, cmd Void
 		// A pending refund child is a rail.Reverse in flight, which no rail
 		// can withdraw; it settles or is refused.
 		if h.Relation != nil && *h.Relation == domain.RelationReverses {
-			return nil, false, domain.ErrRailCannotCancel(h.ID, h.Rail)
+			return nil, domain.ErrRailCannotCancel(h.ID, h.Rail)
 		}
 		if rail, ok := s.rails.Get(h.Rail); !ok || !rail.Properties().CanCancel {
-			return nil, false, domain.ErrRailCannotCancel(h.ID, h.Rail)
+			return nil, domain.ErrRailCannotCancel(h.ID, h.Rail)
 		}
-		return h, false, r.Keys.SetResource(ctx, domain.ScopeFor(cmd.System), cmd.IdempotencyKey, h.ID)
+		return h, nil
 	}
 
 	var reason *string
@@ -89,11 +92,11 @@ func (s *Service) voidLocked(ctx context.Context, r persistence.Stores, cmd Void
 		reason = &cmd.Reason
 	}
 	if err := s.closeHold(ctx, r, h, reason); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	h.Status = domain.TransactionStatusVoided
 	h.StatusReason = reason
-	return h, false, r.Keys.SetResource(ctx, domain.ScopeFor(cmd.System), cmd.IdempotencyKey, h.ID)
+	return h, nil
 }
 
 // cancelAtRail asks the rail to withdraw a pending transfer, outside any lock.

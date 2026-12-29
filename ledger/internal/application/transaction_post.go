@@ -17,36 +17,17 @@ func (s *Service) Post(ctx context.Context, t domain.Transaction) (*domain.Trans
 		return nil, false, err
 	}
 
-	var (
-		created  *domain.Transaction
-		replayed bool
-	)
-	err := s.uow.Do(ctx, func(r persistence.Stores) error {
-
-		rp, err := claimKey(ctx, r.Keys, domain.ScopeAPI, t.IdempotencyKey, t.Hash(), domain.ResourceTransaction)
-		if err != nil {
-			return err
-		}
-		if rp != nil {
-			created, err = s.loadTransaction(ctx, r.Transactions, r.Entries, rp.ResourceID)
-			replayed = true
-			return err
-		}
-
+	created, replayed, err := s.idempotent(ctx, domain.ScopeAPI, t.IdempotencyKey, t.Hash(), func(r persistence.Stores) (*domain.Transaction, error) {
 		if t.EffectiveAt != nil {
 			now, err := r.Transactions.Now(ctx)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if err := domain.CheckEffectiveAt(*t.EffectiveAt, now, s.policy.MaxBackdate); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		created, err = s.post(ctx, r, t)
-		if err != nil {
-			return err
-		}
-		return r.Keys.SetResource(ctx, domain.ScopeAPI, t.IdempotencyKey, created.ID)
+		return s.post(ctx, r, t)
 	})
 	if err != nil {
 		return nil, false, err

@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/irfanali17899/fintech/ledger/codes"
 	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/irfanali17899/fintech/ledger/internal/domain"
 	"github.com/irfanali17899/fintech/ledger/ports"
 	"github.com/irfanali17899/fintech/platform/errdefs"
 	"go.opentelemetry.io/otel/attribute"
@@ -197,11 +197,11 @@ func (s *Service) applyOutcome(ctx context.Context, o ports.Outcome) (string, er
 	switch {
 	case err == nil:
 		return result, nil
-	case errdefs.Is(err, domain.CodeTransactionNotPending):
+	case errdefs.Is(err, codes.TransactionNotPending):
 		slog.WarnContext(ctx, "divergence", "why", "rail decided but the ledger transaction is not pending",
 			"rail", o.Rail, "ref", o.Ref, "kind", o.Kind, "decision", o.Decision, "transaction_id", o.TransactionID)
 		return resultDiverged, nil
-	case errdefs.Is(err, domain.CodeTransactionNotFound):
+	case errdefs.Is(err, codes.TransactionNotFound):
 		// the rail knows a transfer the ledger never committed: an orphan.
 		// The reconciler (21c) reports these as orphan_attempt.
 		slog.WarnContext(ctx, "divergence", "why", "orphan attempt: no ledger transaction", "rail", o.Rail, "ref", o.Ref, "transaction_id", o.TransactionID)

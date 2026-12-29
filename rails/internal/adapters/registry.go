@@ -55,9 +55,9 @@ func (r *Registry) ClaimDue(ctx context.Context, now time.Time, lease time.Durat
 	out := make([]ports.Outcome, 0, len(claimed))
 	for _, o := range claimed {
 		a := attempts[o.Ref] // outcomes.ref is a foreign key, so it is present
-		d, ok := decisions[o.State]
-		if !ok {
-			return nil, fmt.Errorf("outcome %s/%s in unexpected state %s", o.Ref, o.Kind, o.State)
+		d, err := toDecision(o)
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, ports.Outcome{
 			Rail:          a.Rail,
@@ -100,9 +100,9 @@ func (r *Registry) Attempts(ctx context.Context, afterRef string, limit int) ([]
 	}
 	byRef := make(map[string][]ports.OutcomeRecord, len(page))
 	for _, o := range outcomes {
-		d, ok := decisions[o.State]
-		if !ok {
-			return nil, fmt.Errorf("outcome %s/%s in unexpected state %s", o.Ref, o.Kind, o.State)
+		d, err := toDecision(o)
+		if err != nil {
+			return nil, err
 		}
 		byRef[o.Ref] = append(byRef[o.Ref], ports.OutcomeRecord{
 			Kind:         ports.OutcomeKind(o.Kind),
@@ -137,6 +137,14 @@ func (r *Registry) Backlog(ctx context.Context) (ports.Backlog, error) {
 
 func (r *Registry) RecordFailure(ctx context.Context, o ports.Outcome, cause error) error {
 	return r.outcomes.RecordFailure(ctx, o.Ref, domain.OutcomeKind(o.Kind), o.Key, cause.Error())
+}
+
+func toDecision(o domain.Outcome) (ports.Decision, error) {
+	d, ok := decisions[o.State]
+	if !ok {
+		return d, fmt.Errorf("outcome %s/%s in unexpected state %s", o.Ref, o.Kind, o.State)
+	}
+	return d, nil
 }
 
 func deref(s *string) string {
