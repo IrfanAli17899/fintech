@@ -8,11 +8,14 @@ CREATE TYPE ledger.transaction_status AS ENUM ('pending', 'posted', 'voided');
 CREATE TYPE ledger.entry_direction AS ENUM ('debit', 'credit');
 -- lineage is the ledger's; kind is the product's own word (free text)
 CREATE TYPE ledger.transaction_relation AS ENUM ('captures', 'reverses');
+CREATE TYPE ledger.owner_type AS ENUM ('customer', 'merchant', 'system');
+CREATE TYPE ledger.key_scope AS ENUM ('api', 'system');
+CREATE TYPE ledger.resource_type AS ENUM ('transaction');
 
 CREATE TABLE ledger.accounts (
-  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  owner_type  TEXT NOT NULL,        -- 'customer' | 'merchant' | 'system'
-  owner_id    TEXT NOT NULL,
+  id          UUID PRIMARY KEY DEFAULT uuidv7(),
+  owner_type  ledger.owner_type NOT NULL,
+  owner_id    TEXT NOT NULL,        -- the product's id for the owner; opaque to the ledger
   currency    CHAR(3) NOT NULL,
   type        ledger.account_type NOT NULL,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -20,14 +23,14 @@ CREATE TABLE ledger.accounts (
 );
 
 CREATE TABLE ledger.transactions (
-  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id            UUID PRIMARY KEY DEFAULT uuidv7(),
   kind          TEXT NOT NULL,
   status        ledger.transaction_status NOT NULL DEFAULT 'posted',
   parent_id     UUID REFERENCES ledger.transactions(id),
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   posted_at     TIMESTAMPTZ,
   expires_at    TIMESTAMPTZ,               -- pending only: when an internal hold lapses
-  rail          TEXT NOT NULL DEFAULT '',  -- '' or 'internal' = never left the ledger
+  rail          TEXT NOT NULL DEFAULT 'internal' CHECK (rail <> ''), -- internal = never left the ledger
   rail_ref      TEXT NOT NULL DEFAULT '',  -- the rail's reference for this transfer
   status_reason TEXT,                      -- why it is in its status: expired, bounced: ...
   relation      ledger.transaction_relation,
@@ -37,20 +40,21 @@ CREATE TABLE ledger.transactions (
   CONSTRAINT transactions_relation_check CHECK (relation IS NULL OR parent_id IS NOT NULL),
   CONSTRAINT transactions_child_has_relation CHECK (parent_id IS NULL OR relation IS NOT NULL)
 );
-CREATE INDEX transactions_parent_id_idx ON ledger.transactions(parent_id) WHERE parent_id IS NOT NULL;
 CREATE INDEX transactions_parent_relation_idx
   ON ledger.transactions(parent_id, relation) WHERE parent_id IS NOT NULL;
 CREATE INDEX transactions_pending_expiry_idx ON ledger.transactions(expires_at) WHERE status = 'pending';
-CREATE INDEX transactions_effective_at_idx ON ledger.transactions(effective_at);
 
 CREATE TABLE ledger.entries (
-  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id             UUID PRIMARY KEY DEFAULT uuidv7(),
   transaction_id UUID NOT NULL REFERENCES ledger.transactions(id),
   account_id     UUID NOT NULL REFERENCES ledger.accounts(id),
   amount         BIGINT NOT NULL CHECK (amount > 0),   -- minor units
   direction      ledger.entry_direction NOT NULL,
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-  seq            BIGSERIAL                             -- stable cursor for statements
+  -- stable cursor for newest-first statements. Sequence order is not commit
+  -- order: an entry can commit after a higher seq, so a forward "since seq"
+  -- feed would need a lag or a commit-ordered source
+  seq            BIGSERIAL
 );
 CREATE INDEX entries_account_seq_idx ON ledger.entries(account_id, seq DESC); -- statements
 CREATE INDEX entries_transaction_id_idx ON ledger.entries(transaction_id);
@@ -71,11 +75,11 @@ CREATE TABLE ledger.balances (
 -- scope 'api' is callers' keys, 'system' the ledger's own (settle:, expire:,
 -- cancel:, ...): a caller can never claim a key the ledger will need
 CREATE TABLE ledger.idempotency_keys (
-  scope         TEXT NOT NULL CHECK (scope IN ('api', 'system')),
+  scope         ledger.key_scope NOT NULL,
   key           TEXT NOT NULL,
   request_hash  TEXT NOT NULL,
-  resource_type TEXT NOT NULL,
-  resource_id   UUID,                   -- null until the operation completes
+  resource_type ledger.resource_type NOT NULL,
+  resource_id   UUID,                   -- null only inside the claiming transaction
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (scope, key)
 );

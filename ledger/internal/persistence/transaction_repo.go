@@ -232,7 +232,7 @@ func (r *TransactionRepo) NextExpiredHold(ctx context.Context, now time.Time) (u
 	var id uuid.UUID
 	err := r.db.QueryRowContext(ctx, `
 		SELECT id FROM ledger.transactions t
-		WHERE status = 'pending' AND expires_at <= $1 AND rail IN ('', 'internal')
+		WHERE status = 'pending' AND expires_at <= $1 AND rail = 'internal'
 		  AND NOT EXISTS (SELECT 1 FROM ledger.hold_expiry_failures f
 		                  WHERE f.transaction_id = t.id AND f.retry_at > $1)
 		ORDER BY expires_at

@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:18-alpine
     container_name: fintech-db
     environment:
       POSTGRES_USER: fintech
@@ -9,7 +9,7 @@ services:
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata18:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U fintech -d fintech"]
       interval: 5s
@@ -31,4 +31,4 @@ services:
       - ./deploy/grafana/dashboards:/otel-lgtm/fintech-dashboards:ro
 
 volumes:
-  pgdata:
+  pgdata18:
