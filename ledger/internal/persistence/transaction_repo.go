@@ -34,10 +34,12 @@ func (r *TransactionRepo) Create(ctx context.Context, t domain.Transaction) (*do
 	}
 	err := r.db.QueryRowContext(ctx,
 		`INSERT INTO ledger.transactions (id, kind, relation, status, parent_id, rail, rail_ref, expires_at, posted_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $4::ledger.transaction_status = 'posted' THEN now() END)
-		RETURNING created_at, posted_at`,
-		t.ID, t.Kind, t.Relation, t.Status, t.ParentID, t.Rail, t.RailRef, t.ExpiresAt,
-	).Scan(&t.CreatedAt, &t.PostedAt)
+		VALUES ($1, $2, $3, $4, $5, $6, $7,
+			COALESCE($8, CASE WHEN $9::bigint > 0 THEN now() + $9::bigint * interval '1 microsecond' END),
+			CASE WHEN $4::ledger.transaction_status = 'posted' THEN now() END)
+		RETURNING created_at, posted_at, expires_at`,
+		t.ID, t.Kind, t.Relation, t.Status, t.ParentID, t.Rail, t.RailRef, t.ExpiresAt, t.ExpiresAfter.Microseconds(),
+	).Scan(&t.CreatedAt, &t.PostedAt, &t.ExpiresAt)
 	if err != nil {
 		return nil, errdefs.Internalf(err, "create transaction")
 	}
@@ -179,6 +181,17 @@ func (r *TransactionRepo) PendingRailRefunds(ctx context.Context, before time.Ti
 		return nil, errdefs.Internalf(err, "pending rail refunds rows")
 	}
 	return out, nil
+}
+
+// Now is the database's clock. Jobs take their "now" from it, so every stored
+// time and every comparison against one uses the same clock, however far the
+// application hosts drift.
+func (r *TransactionRepo) Now(ctx context.Context) (time.Time, error) {
+	var now time.Time
+	if err := r.db.QueryRowContext(ctx, `SELECT now()`).Scan(&now); err != nil {
+		return now, errdefs.Internalf(err, "database clock")
+	}
+	return now, nil
 }
 
 // NextExpiredHold returns one internal pending transaction past its expiry and

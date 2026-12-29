@@ -3,7 +3,7 @@ package persistence
 import (
 	"context"
 	"database/sql"
-	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/irfanali17899/fintech/ledger/internal/domain"
@@ -24,20 +24,21 @@ func (r *BalanceRepo) WithTx(tx *sql.Tx) *BalanceRepo { return &BalanceRepo{db: 
 const sumColumns = `debits, credits, pending_debits, pending_credits`
 const balanceColumns = `account_id, ` + sumColumns + `, updated_at`
 
-func (r *BalanceRepo) GetBalance(ctx context.Context, accountID uuid.UUID) (*domain.AccountSums, error) {
+// GetBalance returns an account's cached sums and the database time they were
+// read at; an account with no balance row yet reads as zero.
+func (r *BalanceRepo) GetBalance(ctx context.Context, accountID uuid.UUID) (*domain.AccountSums, time.Time, error) {
 	var s domain.AccountSums
-	err := r.db.QueryRowContext(ctx,
-		`SELECT `+sumColumns+` FROM ledger.balances WHERE account_id=$1`,
-		accountID).Scan(&s.Debits, &s.Credits, &s.PendingDebits, &s.PendingCredits)
-
-	if errors.Is(err, sql.ErrNoRows) {
-		return &domain.AccountSums{}, nil
-	}
-
+	var asOf time.Time
+	err := r.db.QueryRowContext(ctx, `
+		SELECT COALESCE(b.debits, 0), COALESCE(b.credits, 0),
+		       COALESCE(b.pending_debits, 0), COALESCE(b.pending_credits, 0), n.as_of
+		FROM (SELECT now() AS as_of) n
+		LEFT JOIN ledger.balances b ON b.account_id = $1`,
+		accountID).Scan(&s.Debits, &s.Credits, &s.PendingDebits, &s.PendingCredits, &asOf)
 	if err != nil {
-		return nil, errdefs.Internalf(err, "get account balance")
+		return nil, asOf, errdefs.Internalf(err, "get account balance")
 	}
-	return &s, nil
+	return &s, asOf, nil
 }
 
 func (r *BalanceRepo) Apply(ctx context.Context, accountID uuid.UUID, s domain.AccountSums) error {

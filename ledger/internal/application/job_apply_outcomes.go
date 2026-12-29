@@ -166,7 +166,12 @@ func (s *Service) applyOutcome(ctx context.Context, o ports.Outcome, st *Outcome
 func (s *Service) OutcomesJob(batchSize int) func(context.Context) {
 	return func(ctx context.Context) {
 		for {
-			st, err := s.ApplyOutcomes(ctx, time.Now(), batchSize)
+			now, err := s.Now(ctx)
+			if err != nil {
+				slog.ErrorContext(ctx, "outcomes job failed", "error", err)
+				return
+			}
+			st, err := s.ApplyOutcomes(ctx, now, batchSize)
 			if err != nil {
 				slog.ErrorContext(ctx, "outcomes job failed", "error", err)
 				return

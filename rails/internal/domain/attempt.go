@@ -25,7 +25,9 @@ type Attempt struct {
 	Currency      string
 	State         AttemptState
 	SettleAfter   time.Time
-	Reason        *string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// SettleIn sets SettleAfter on create: the database's clock plus this.
+	SettleIn  time.Duration
+	Reason    *string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }

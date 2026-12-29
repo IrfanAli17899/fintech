@@ -26,9 +26,9 @@ func scanAttempt(row interface{ Scan(...any) error }, a *domain.Attempt) error {
 func (r *AttemptRepo) Create(ctx context.Context, a domain.Attempt) error {
 	_, err := r.db.ExecContext(ctx, `
 		INSERT INTO rails.attempts (ref, rail, transaction_id, amount, currency, settle_after)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		VALUES ($1, $2, $3, $4, $5, now() + $6::bigint * interval '1 microsecond')
 		ON CONFLICT (ref) DO NOTHING`,
-		a.Ref, a.Rail, a.TransactionID, a.Amount, a.Currency, a.SettleAfter)
+		a.Ref, a.Rail, a.TransactionID, a.Amount, a.Currency, a.SettleIn.Microseconds())
 	if err != nil {
 		return errdefs.Internalf(err, "create rail attempt")
 	}

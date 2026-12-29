@@ -2,7 +2,6 @@ package application
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/irfanali17899/fintech/ledger/internal/domain"
@@ -33,9 +32,8 @@ func (s *Service) post(ctx context.Context, r persistence.Stores, t domain.Trans
 	if err := s.initiateRail(ctx, &t, currency); err != nil {
 		return nil, err
 	}
-	if t.Status == domain.TransactionStatusPending && t.ExpiresAt == nil {
-		exp := time.Now().Add(domain.DefaultHoldTTL)
-		t.ExpiresAt = &exp
+	if t.Status == domain.TransactionStatusPending && t.ExpiresAt == nil && t.ExpiresAfter == 0 {
+		t.ExpiresAfter = domain.DefaultHoldTTL
 	}
 	return s.write(ctx, r, t)
 }
@@ -87,8 +85,7 @@ func (s *Service) initiateRail(ctx context.Context, t *domain.Transaction, curre
 	if res.Settlement == ports.SettlementDeferred {
 		t.Status = domain.TransactionStatusPending
 		if t.ExpiresAt == nil {
-			exp := time.Now().Add(rail.Properties().SettlementDelay + domain.SettlementGrace)
-			t.ExpiresAt = &exp
+			t.ExpiresAfter = rail.Properties().SettlementDelay + domain.SettlementGrace
 		}
 	}
 	return nil

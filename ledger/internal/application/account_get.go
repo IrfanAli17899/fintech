@@ -2,7 +2,6 @@ package application
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/irfanali17899/fintech/ledger/internal/domain"
@@ -19,14 +18,14 @@ func (s *Service) GetAccountBalance(ctx context.Context, id uuid.UUID) (*domain.
 		return nil, err
 	}
 
-	sums, err := s.stores.Balances.GetBalance(ctx, id)
+	sums, asOf, err := s.stores.Balances.GetBalance(ctx, id)
 
 	if err != nil {
 		return nil, err
 	}
 
 	b := acc.Type.Balance(*sums)
-	b.AccountID, b.Currency, b.AsOf = id, acc.Currency, time.Now()
+	b.AccountID, b.Currency, b.AsOf = id, acc.Currency, asOf
 
 	return &b, nil
 

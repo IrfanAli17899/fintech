@@ -2,7 +2,6 @@ package adapter
 
 import (
 	"context"
-	"time"
 
 	"github.com/irfanali17899/fintech/ledger/api"
 	"github.com/irfanali17899/fintech/ledger/internal/application"
@@ -30,7 +29,11 @@ func (a *Admin) VerifyBalances(ctx context.Context) ([]api.BalanceMismatch, erro
 }
 
 func (a *Admin) Reconcile(ctx context.Context) (api.ReconciliationReport, error) {
-	rep, err := a.svc.Reconcile(ctx, time.Now())
+	now, err := a.svc.Now(ctx)
+	if err != nil {
+		return api.ReconciliationReport{}, err
+	}
+	rep, err := a.svc.Reconcile(ctx, now)
 	if err != nil || rep == nil {
 		return api.ReconciliationReport{}, err
 	}

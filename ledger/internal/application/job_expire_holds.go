@@ -41,7 +41,12 @@ func (s *Service) ExpireHolds(ctx context.Context, now time.Time, batchSize int)
 func (s *Service) ExpirerJob(batchSize int) func(context.Context) {
 	return func(ctx context.Context) {
 		for {
-			n, err := s.ExpireHolds(ctx, time.Now(), batchSize)
+			now, err := s.Now(ctx)
+			if err != nil {
+				slog.ErrorContext(ctx, "expire holds job failed", "error", err)
+				return
+			}
+			n, err := s.ExpireHolds(ctx, now, batchSize)
 			if err != nil {
 				slog.ErrorContext(ctx, "expire holds job failed", "error", err)
 				return

@@ -46,6 +46,7 @@ func TestCheckerCatchesEveryRule(t *testing.T) {
 		"catalog/api: api must not import catalog/internal/domain (domain)",
 		"catalog/helpers: not a known layer of module catalog",
 		"catalog/internal/application (application) must not touch the database: imports example.com/shop/platform/database",
+		"catalog/internal/application calls time.Now: stored and compared times come from the database's clock",
 		"catalog/internal/domain (domain) must not import net/http",
 		"catalog/internal/domain (domain) must not touch the database: imports database/sql",
 		"catalog/internal/transport: transport must not import catalog/internal/application (application)",

@@ -30,7 +30,7 @@ func (s *SwiftRail) Initiate(ctx context.Context, req ports.RailInitiateRequest)
 	ref := "SWIFT-" + req.TransactionID.String()
 	err := s.store.initiate(ctx, domain.Attempt{
 		Ref: ref, Rail: s.Name(), TransactionID: req.TransactionID,
-		Amount: req.Amount, Currency: req.Currency, SettleAfter: time.Now().Add(s.delay),
+		Amount: req.Amount, Currency: req.Currency, SettleIn: s.delay,
 	})
 	if err != nil {
 		return ports.RailInitiateResult{}, err

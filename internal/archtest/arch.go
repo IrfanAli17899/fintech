@@ -55,9 +55,10 @@ var noDatabase = map[string]bool{
 var contracts = map[string]bool{"api": true, "codes": true, "ports": true}
 
 type pkg struct {
-	dir     string   // relative to the repo root, slash-separated
-	imports []string // import paths of non-test files
-	strs    []string // string literals of non-test files, for schema checks
+	dir      string   // relative to the repo root, slash-separated
+	imports  []string // import paths of non-test files
+	strs     []string // string literals of non-test files, for schema checks
+	clockUse bool     // calls time.Now in a non-test file
 }
 
 // Check walks the repo at root, whose Go module path is module, and returns
@@ -84,6 +85,9 @@ func Check(root, module, platform string, deps map[string][]string) ([]string, e
 		owner, layer := classify(p.dir, mods)
 		if owner != "" && layer == "other" {
 			add("%s: not a known layer of module %s", p.dir, owner)
+		}
+		if owner != "" && p.clockUse {
+			add("%s calls time.Now: stored and compared times come from the database's clock", p.dir)
 		}
 		for _, imp := range p.imports {
 			if noDatabase[layer] && (imp == "database/sql" || imp == module+"/"+platform+"/database") {
@@ -214,6 +218,11 @@ func load(root string) ([]pkg, error) {
 		ast.Inspect(f, func(n ast.Node) bool {
 			if _, isImport := n.(*ast.ImportSpec); isImport {
 				return false
+			}
+			if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "Now" {
+				if x, ok := sel.X.(*ast.Ident); ok && x.Name == "time" {
+					p.clockUse = true
+				}
 			}
 			if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
 				if s, err := strconv.Unquote(lit.Value); err == nil {

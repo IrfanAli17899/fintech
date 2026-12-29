@@ -59,10 +59,13 @@ type Transaction struct {
 	Status         TransactionStatus
 	StatusReason   *string
 	ExpiresAt      *time.Time
-	CreatedAt      time.Time
-	PostedAt       *time.Time
-	Entries        []Entry
-	Summary        TransactionSummary
+	// ExpiresAfter, when ExpiresAt is unset, has storage set the expiry to its
+	// own clock plus this duration, so every stored time comes from one clock.
+	ExpiresAfter time.Duration
+	CreatedAt    time.Time
+	PostedAt     *time.Time
+	Entries      []Entry
+	Summary      TransactionSummary
 
 	Rail    string // empty = internal
 	RailRef string // provider reference set by the rail

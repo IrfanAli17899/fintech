@@ -32,7 +32,7 @@ func (c *CardRail) Initiate(ctx context.Context, req ports.RailInitiateRequest) 
 	ref := "CARD-" + req.TransactionID.String()
 	err := c.store.initiate(ctx, domain.Attempt{
 		Ref: ref, Rail: c.Name(), TransactionID: req.TransactionID,
-		Amount: req.Amount, Currency: req.Currency, SettleAfter: time.Now().Add(c.delay),
+		Amount: req.Amount, Currency: req.Currency, SettleIn: c.delay,
 	})
 	if err != nil {
 		return ports.RailInitiateResult{}, err

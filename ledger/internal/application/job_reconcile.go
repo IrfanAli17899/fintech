@@ -3,13 +3,17 @@ package application
 import (
 	"context"
 	"log/slog"
-	"time"
 )
 
 // ReconcileJob runs Reconcile and logs what it found; wrap it in a scheduler.Loop.
 func (s *Service) ReconcileJob(maxLogged int) func(context.Context) {
 	return func(ctx context.Context) {
-		rep, err := s.Reconcile(ctx, time.Now())
+		now, err := s.Now(ctx)
+		if err != nil {
+			slog.ErrorContext(ctx, "reconcile job failed", "error", err)
+			return
+		}
+		rep, err := s.Reconcile(ctx, now)
 		if err != nil {
 			slog.ErrorContext(ctx, "reconcile job failed", "error", err)
 			return

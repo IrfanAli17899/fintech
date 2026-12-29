@@ -1,6 +1,9 @@
 package application
 
 import (
+	"context"
+	"time"
+
 	"github.com/irfanali17899/fintech/ledger/internal/application/port"
 	"github.com/irfanali17899/fintech/ledger/internal/persistence"
 	"github.com/irfanali17899/fintech/ledger/ports"
@@ -18,3 +21,6 @@ type Service struct {
 func NewService(uow port.UnitOfWork, stores persistence.Stores, rails ports.RailRegistry) *Service {
 	return &Service{uow: uow, stores: stores, rails: rails}
 }
+
+// Now is the database's clock: the "now" every job and stored time uses.
+func (s *Service) Now(ctx context.Context) (time.Time, error) { return s.stores.Transactions.Now(ctx) }

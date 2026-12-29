@@ -1919,6 +1919,29 @@ func TestCapture_OverCaptureIsRejected(t *testing.T) {
 	}
 }
 
+func TestStoredTimesComeFromTheDatabaseClock(t *testing.T) {
+	f := setup(t)
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	shop := f.account(t, domain.AccountLiability)
+	f.post(t, transfer(cash, ali, 1000, uuid.NewString()))
+
+	before, err := f.svc.Now(f.ctx)
+	must(t, err)
+	h := f.post(t, hold(ali, shop, 100, uuid.NewString())) // no expires_at given
+	after, err := f.svc.Now(f.ctx)
+	must(t, err)
+
+	if h.ExpiresAt == nil || h.ExpiresAt.Before(before.Add(domain.DefaultHoldTTL)) || h.ExpiresAt.After(after.Add(domain.DefaultHoldTTL)) {
+		t.Fatalf("expires_at %v, want the database's now + %v (between %v and %v)", h.ExpiresAt, domain.DefaultHoldTTL, before, after)
+	}
+	b, err := f.svc.GetAccountBalance(f.ctx, ali)
+	must(t, err)
+	if b.AsOf.Before(after) {
+		t.Fatalf("balance as_of %v is not the database's time of the read (after %v)", b.AsOf, after)
+	}
+}
+
 // ---- story 11b: kind is product-owned ----
 
 func TestPost_KindIsProductOwned(t *testing.T) {
