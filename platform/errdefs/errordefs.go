@@ -18,6 +18,7 @@ const (
 	NotFound        Category = "not_found"       // → NotFound / 404
 	Conflict        Category = "conflict"        // → AlreadyExists / 409
 	RateLimited     Category = "rate_limited"    // → ResourceExhausted / 429
+	TooLarge        Category = "too_large"       // → InvalidArgument / 413
 	Internal        Category = "internal"        // → Internal / 500
 )
 
@@ -70,6 +71,10 @@ func NotFoundf(code, format string, a ...any) *Error {
 
 func Conflictf(code, format string, a ...any) *Error {
 	return New(code, Conflict, fmt.Sprintf(format, a...))
+}
+
+func TooLargef(code, format string, a ...any) *Error {
+	return New(code, TooLarge, fmt.Sprintf(format, a...))
 }
 
 // RateLimitedf is a refusal because the caller is going too fast; retryAfter

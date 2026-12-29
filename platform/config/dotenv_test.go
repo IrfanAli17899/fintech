@@ -58,9 +58,12 @@ func TestDotEnvMissingFileIsFine(t *testing.T) {
 }
 
 func TestDotEnvBadLineNamesTheLine(t *testing.T) {
-	_, err := config.LoadDotEnv(writeEnv(t, "OK=1\nnot a setting\n"))
+	_, err := config.LoadDotEnv(writeEnv(t, "OK=1\nDB_PASSWORD hunter2\n"))
 	if err == nil || !strings.Contains(err.Error(), ":2:") {
 		t.Fatalf("want an error naming line 2, got %v", err)
+	}
+	if strings.Contains(err.Error(), "hunter2") {
+		t.Fatalf("the error must not echo the line, which may hold a secret: %v", err)
 	}
 }
 

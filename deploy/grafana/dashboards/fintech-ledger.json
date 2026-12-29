@@ -209,7 +209,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Transactions written per second, by kind and rail",
+      "title": "Transactions written per second, by rail and status",
       "description": "",
       "id": 7,
       "datasource": {
@@ -229,8 +229,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (kind, rail, status) (rate(ledger_transactions_total{job=\"fintech\"}[1m]))",
-          "legendFormat": "{{kind}} via {{rail}} ({{status}})"
+          "expr": "sum by (rail, status, relation) (rate(ledger_transactions_total{job=\"fintech\"}[1m]))",
+          "legendFormat": "{{rail}} {{status}} {{relation}}"
         }
       ],
       "fieldConfig": {

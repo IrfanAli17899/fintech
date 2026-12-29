@@ -74,9 +74,12 @@ func AccessLog(h http.Handler) http.Handler {
 			if status >= 500 {
 				level = slog.LevelError
 			}
-			slog.Log(r.Context(), level, "request",
-				"method", r.Method, "route", r.Pattern, "path", r.URL.Path,
-				"status", status, "bytes", rec.bytes, "duration_ms", time.Since(start).Milliseconds())
+			attrs := []any{"method", r.Method, "route", r.Pattern, "path", r.URL.Path,
+				"status", status, "bytes", rec.bytes, "duration_ms", time.Since(start).Milliseconds()}
+			if rec.cause != nil {
+				attrs = append(attrs, "error", rec.cause.Error())
+			}
+			slog.Log(r.Context(), level, "request", attrs...)
 			if p != nil {
 				panic(p) // logged; still Recover's to turn into a response
 			}
@@ -89,7 +92,11 @@ type recorder struct {
 	http.ResponseWriter
 	status int
 	bytes  int
+	cause  error
 }
+
+func (r *recorder) setCause(err error)          { r.cause = err }
+func (r *recorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func (r *recorder) WriteHeader(status int) {
 	r.status = status

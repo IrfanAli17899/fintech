@@ -18,6 +18,7 @@ const (
 type Config struct {
 	Env         string // APP_ENV: dev or prod
 	Addr        string // ADDR: where the server listens
+	AdminAddr   string // ADMIN_ADDR: where admin routes listen; keep it private
 	DatabaseURL string // DATABASE_URL: required in prod; dev has a local default
 	// DBMaxOpen is the pool size per replica. A rail-backed post holds two
 	// connections, so replicas × DB_MAX_OPEN must stay under Postgres's
@@ -46,6 +47,7 @@ func Load(getenv func(string) string) (Config, error) {
 	c := Config{
 		Env:             r.OneOf("APP_ENV", Dev, Dev, Prod),
 		Addr:            r.String("ADDR", ":4000"),
+		AdminAddr:       r.String("ADMIN_ADDR", "127.0.0.1:4001"),
 		DatabaseURL:     r.String("DATABASE_URL", ""),
 		DBMaxOpen:       r.Int("DB_MAX_OPEN", 25, 1, 1000),
 		RequestTimeout:  r.Duration("REQUEST_TIMEOUT", 15*time.Second),
@@ -65,6 +67,12 @@ func Load(getenv func(string) string) (Config, error) {
 			r.Problem("DATABASE_URL is required in prod")
 		}
 		c.DatabaseURL = devDatabaseURL
+	}
+	if c.Env == Prod && !strings.Contains(c.DatabaseURL, "sslmode=require") && !strings.Contains(c.DatabaseURL, "sslmode=verify-") {
+		r.Problem("DATABASE_URL must set sslmode=require or sslmode=verify-full in prod")
+	}
+	if c.AdminAddr == c.Addr {
+		r.Problem("ADMIN_ADDR must differ from ADDR: admin routes stay off the public listener")
 	}
 	if err := r.Err(); err != nil {
 		return Config{}, err

@@ -94,7 +94,7 @@ curl -s localhost:4000/transactions -d '{
   ]}'
 
 curl -s localhost:4000/accounts/<ali id>/balance
-curl -s localhost:4000/admin/reconciliation
+curl -s localhost:4001/admin/reconciliation   # admin listener (ADMIN_ADDR)
 ```
 
 | Endpoint | |

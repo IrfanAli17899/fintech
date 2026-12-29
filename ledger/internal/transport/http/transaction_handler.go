@@ -1,9 +1,14 @@
 package transporthttp
 
 import (
+	"errors"
+	"log/slog"
 	"net/http"
 
+	"github.com/google/uuid"
 	"github.com/irfanali17899/fintech/ledger/api"
+	"github.com/irfanali17899/fintech/ledger/codes"
+	"github.com/irfanali17899/fintech/platform/errdefs"
 	"github.com/irfanali17899/fintech/platform/httpx"
 )
 
@@ -61,11 +66,7 @@ func (h *TransactionHandler) ReverseTransaction(w http.ResponseWriter, r *http.R
 		return
 	}
 	res, err := h.ledger.Reverse(r.Context(), req.toCommand(id))
-	if res.Replayed {
-		httpx.OK(w, toTransactionResponse(res.Transaction), err)
-		return
-	}
-	httpx.Created(w, toTransactionResponse(res.Transaction), err)
+	respondRailWrite(w, r, res, err, http.StatusCreated)
 }
 
 func (h *TransactionHandler) CaptureTransaction(w http.ResponseWriter, r *http.Request) {
@@ -99,5 +100,37 @@ func (h *TransactionHandler) VoidTransaction(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	res, err := h.ledger.Void(r.Context(), req.toCommand(id))
-	httpx.OK(w, toTransactionResponse(res.Transaction), err)
+	respondRailWrite(w, r, res, err, http.StatusOK)
+}
+
+// acceptedResponse is a write the ledger committed whose rail call then
+// failed: the refund or void exists, and the rail is retried or reconciled.
+type acceptedResponse struct {
+	transactionResponse
+	RailError errorBody `json:"rail_error"`
+}
+
+type errorBody struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// respondRailWrite answers a reverse or void. When the ledger committed but
+// the rail call failed, the caller gets 202 with the transaction it now has
+// and the rail's error, not a bare 500 that hides it. Every other error,
+// including 409 HOLD_ALREADY_SETTLING, is written as usual.
+func respondRailWrite(w http.ResponseWriter, r *http.Request, res api.Result, err error, fresh int) {
+	var e *errdefs.Error
+	if err != nil && res.Transaction.ID != uuid.Nil && errors.As(err, &e) && e.Code == codes.RailFailed {
+		slog.WarnContext(r.Context(), "committed; rail call failed", "transaction_id", res.Transaction.ID, "error", e.Cause)
+		httpx.WriteJSON(w, http.StatusAccepted, acceptedResponse{
+			transactionResponse: toTransactionResponse(res.Transaction),
+			RailError:           errorBody{Code: e.Code, Message: e.Message},
+		})
+		return
+	}
+	if res.Replayed {
+		fresh = http.StatusOK
+	}
+	httpx.Respond(w, fresh, toTransactionResponse(res.Transaction), err)
 }

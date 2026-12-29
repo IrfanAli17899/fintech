@@ -76,8 +76,12 @@ func main() {
 	if err != nil {
 		fatal("listen", err)
 	}
+	adminLn, err := net.Listen("tcp", cfg.AdminAddr)
+	if err != nil {
+		fatal("listen admin", err)
+	}
 	srv := &app.Server{DB: db, Modules: mods, RequestTimeout: cfg.RequestTimeout, ShutdownTimeout: cfg.ShutdownTimeout}
-	if err := srv.Run(ctx, ln); err != nil {
+	if err := srv.Run(ctx, ln, adminLn); err != nil {
 		fatal("server", err)
 	}
 }

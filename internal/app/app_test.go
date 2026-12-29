@@ -35,6 +35,9 @@ func (m fakeModule) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /"+m.name+"/boom", func(http.ResponseWriter, *http.Request) { panic("kaboom") })
 	mux.HandleFunc("GET /"+m.name+"/ok", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 }
+func (m fakeModule) RegisterAdminRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /"+m.name+"/admin", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+}
 
 func get(h http.Handler, path string, header ...string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest("GET", path, nil)
@@ -105,15 +108,31 @@ func TestRunStartsModulesAndStopsThemInReverse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- srv.Run(ctx, ln) }()
-
-	resp, err := http.Get("http://" + ln.Addr().String() + "/a/ok")
+	adminLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Run(ctx, ln, adminLn) }()
+
+	status := func(addr, path string) int {
+		resp, err := http.Get("http://" + addr + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if s := status(ln.Addr().String(), "/a/ok"); s != http.StatusNoContent {
+		t.Fatalf("public route: %d", s)
+	}
+	if s := status(ln.Addr().String(), "/a/admin"); s != http.StatusNotFound {
+		t.Fatalf("admin route on the public listener: %d, want 404", s)
+	}
+	if s := status(adminLn.Addr().String(), "/a/admin"); s != http.StatusOK {
+		t.Fatalf("admin route on the admin listener: %d", s)
+	}
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)

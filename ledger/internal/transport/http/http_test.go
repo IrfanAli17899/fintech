@@ -42,6 +42,10 @@ func (f *fakeLedger) Capture(_ context.Context, cmd api.Capture) (api.Result, er
 
 func (f *fakeLedger) Void(_ context.Context, _ api.Void) (api.Result, error) { return f.result, f.err }
 
+func (f *fakeLedger) Reverse(_ context.Context, _ api.Reverse) (api.Result, error) {
+	return f.result, f.err
+}
+
 func (f *fakeLedger) GetTransaction(_ context.Context, _ uuid.UUID) (api.Transaction, error) {
 	return f.result.Transaction, f.err
 }
@@ -142,6 +146,8 @@ func TestRequestErrors_NeverReachTheLedger(t *testing.T) {
 	mux := serve(&fakeLedger{}, &fakeAdmin{}) // any call into the ledger would panic
 	for _, c := range []struct{ method, path, body, code string }{
 		{"POST", "/transactions", `{"kind":`, "INVALID_JSON"},
+		{"POST", "/transactions", `{"kind":"x","idempotncy_key":"k"}`, "UNKNOWN_FIELD"},
+		{"POST", "/transactions", `{"kind":"x"} {"kind":"y"}`, "INVALID_JSON"},
 		{"GET", "/transactions/not-a-uuid", "", ""},
 		{"GET", "/accounts", "", "MISSING_QUERY_PARAM"},
 	} {
@@ -193,5 +199,26 @@ func TestHistory_QueryReachesTheLedger(t *testing.T) {
 	code, body := do(t, mux, "GET", "/accounts/"+acc+"/transactions?from=yesterday", "")
 	if code != http.StatusBadRequest || body["code"] != "INVALID_QUERY_PARAM" {
 		t.Fatalf("bad date: %d %v", code, body)
+	}
+}
+
+func TestRailFailureAfterCommitIs202WithTheTransaction(t *testing.T) {
+	id := uuid.New()
+	committed := api.Result{Transaction: api.Transaction{ID: id, Status: "pending"}}
+	railDown := errdefs.Internalf(nil, "rail card failed to reverse")
+	railDown.Code = codes.RailFailed
+
+	for _, path := range []string{"/transactions/" + id.String() + "/reverse", "/transactions/" + id.String() + "/void"} {
+		code, body := do(t, serve(&fakeLedger{result: committed, err: railDown}, &fakeAdmin{}), "POST", path, `{"idempotency_key":"k"}`)
+		railErr, _ := body["rail_error"].(map[string]any)
+		if code != http.StatusAccepted || body["id"] != id.String() || railErr["code"] != codes.RailFailed {
+			t.Fatalf("%s: %d %v", path, code, body)
+		}
+	}
+
+	settling := errdefs.Conflictf(codes.HoldAlreadySettling, "already settling")
+	code, body := do(t, serve(&fakeLedger{result: committed, err: settling}, &fakeAdmin{}), "POST", "/transactions/"+id.String()+"/void", `{"idempotency_key":"k"}`)
+	if code != http.StatusConflict || body["code"] != codes.HoldAlreadySettling {
+		t.Fatalf("losing to settlement must stay 409: %d %v", code, body)
 	}
 }

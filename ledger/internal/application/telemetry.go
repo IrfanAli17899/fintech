@@ -30,6 +30,7 @@ type telemetry struct {
 	railDuration metric.Float64Histogram
 	findings     metric.Int64Gauge
 	holdsExpired metric.Int64Counter
+	unregister   func() error
 }
 
 // findingKinds are recorded on every reconcile run, at zero when absent, so a
@@ -43,7 +44,7 @@ func newTelemetry(rails ports.RailRegistry) *telemetry {
 	m := otel.Meter(scope)
 	t := &telemetry{
 		transactions: must(m.Int64Counter("ledger.transactions",
-			metric.WithDescription("Transactions written, by kind, rail, status and relation"))),
+			metric.WithDescription("Transactions written, by rail, status and relation"))),
 		outcomes: must(m.Int64Counter("ledger.outcomes",
 			metric.WithDescription("Rail outcomes handled by the worker, by rail, kind and result"))),
 		railDuration: must(m.Float64Histogram("ledger.rail.duration", metric.WithUnit("s"),
@@ -57,7 +58,7 @@ func newTelemetry(rails ports.RailRegistry) *telemetry {
 		metric.WithDescription("Rail outcomes waiting: due for a decision, or decided and not yet applied")))
 	age := must(m.Float64ObservableGauge("ledger.outcomes.oldest_age", metric.WithUnit("s"),
 		metric.WithDescription("Age of the oldest waiting outcome, by state: the worker's lag")))
-	_, err := m.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
+	reg, err := m.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		b, err := rails.Backlog(ctx)
@@ -72,6 +73,7 @@ func newTelemetry(rails ports.RailRegistry) *telemetry {
 		return nil
 	}, backlog, age)
 	must(struct{}{}, err)
+	t.unregister = reg.Unregister
 	return t
 }
 
@@ -90,8 +92,10 @@ func (t *telemetry) posted(ctx context.Context, tx *domain.Transaction) {
 	if tx.Relation != nil {
 		relation = string(*tx.Relation)
 	}
+	// kind is free text chosen by callers: unbounded as a label, so it stays
+	// on spans only
 	t.transactions.Add(ctx, 1, metric.WithAttributes(
-		attribute.String("kind", string(tx.Kind)), attribute.String("rail", railName(tx.Rail)),
+		attribute.String("rail", railName(tx.Rail)),
 		attribute.String("status", string(tx.Status)), attribute.String("relation", relation)))
 }
 

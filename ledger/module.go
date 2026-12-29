@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -21,6 +22,7 @@ type Module struct {
 	ledger   *adapter.Ledger
 	jobs     []*scheduler.Loop
 	handlers []interface{ RegisterRoutes(*http.ServeMux) }
+	admin    *transporthttp.AdminHandler
 }
 
 // Option changes one of the ledger's limits from its default.
@@ -51,6 +53,7 @@ func New(db *database.DB, rails ports.RailRegistry, opts ...Option) *Module {
 		db:     db,
 		svc:    svc,
 		ledger: ledger,
+		admin:  transporthttp.NewAdminHandler(adapter.NewAdmin(svc)),
 		jobs: []*scheduler.Loop{
 			scheduler.New("expire-holds", time.Minute, svc.ExpirerJob(500)),
 			scheduler.New("outcomes", time.Minute, svc.OutcomesJob(20)),
@@ -60,7 +63,6 @@ func New(db *database.DB, rails ports.RailRegistry, opts ...Option) *Module {
 		handlers: []interface{ RegisterRoutes(*http.ServeMux) }{
 			transporthttp.NewAccountHandler(ledger),
 			transporthttp.NewTransactionHandler(ledger),
-			transporthttp.NewAdminHandler(adapter.NewAdmin(svc)),
 		},
 	}
 }
@@ -75,6 +77,12 @@ func (m *Module) Migrate(ctx context.Context, db *database.DB, dbURL string) err
 // accessor for the admin surface: it is wired to this module's own transport
 // and never handed to another module.
 func (m *Module) API() api.Ledger { return m.ledger }
+
+// RegisterAdminRoutes serves rebuild, verify and reconciliation: for the
+// private admin listener only.
+func (m *Module) RegisterAdminRoutes(mux *http.ServeMux) {
+	m.admin.RegisterRoutes(mux)
+}
 
 func (m *Module) RegisterRoutes(mux *http.ServeMux) {
 	for _, h := range m.handlers {
@@ -95,5 +103,8 @@ func (m *Module) Start(ctx context.Context) {
 func (m *Module) Stop() {
 	for _, j := range m.jobs {
 		j.Stop()
+	}
+	if err := m.svc.Close(); err != nil {
+		slog.Warn("ledger telemetry close", "error", err)
 	}
 }

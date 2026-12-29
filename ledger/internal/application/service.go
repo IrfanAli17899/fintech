@@ -38,3 +38,9 @@ func NewService(uow port.UnitOfWork, stores persistence.Stores, rails ports.Rail
 
 // Now is the database's clock: the "now" every job and stored time uses.
 func (s *Service) Now(ctx context.Context) (time.Time, error) { return s.stores.Transactions.Now(ctx) }
+
+// Close releases what the service registered globally: the backlog gauges'
+// callback, which would otherwise keep polling a closed database.
+func (s *Service) Close() error {
+	return s.telemetry.unregister()
+}
