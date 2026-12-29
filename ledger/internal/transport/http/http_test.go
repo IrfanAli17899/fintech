@@ -23,6 +23,12 @@ type fakeLedger struct {
 	err      error
 	capture  api.Capture
 	accounts []api.Account
+	history  api.HistoryQuery
+}
+
+func (f *fakeLedger) History(_ context.Context, _ uuid.UUID, q api.HistoryQuery) (api.HistoryPage, error) {
+	f.history = q
+	return api.HistoryPage{}, f.err
 }
 
 func (f *fakeLedger) Post(_ context.Context, _ api.PostTransaction) (api.Result, error) {
@@ -167,5 +173,25 @@ func TestReconciliation_ReportShape(t *testing.T) {
 	line := body["trial_balance"].([]any)[0].(map[string]any)
 	if line["currency"] != "PKR" || line["account_type"] != "asset" || line["debits"] != float64(700) {
 		t.Fatalf("trial balance line: %v", line)
+	}
+}
+
+func TestHistory_QueryReachesTheLedger(t *testing.T) {
+	f := &fakeLedger{}
+	mux := serve(f, &fakeAdmin{})
+	acc := uuid.New().String()
+
+	code, _ := do(t, mux, "GET", "/accounts/"+acc+"/transactions?kind=payment&from=2026-12-01T00:00:00Z&to=2027-01-01T00:00:00Z&limit=5", "")
+	if code != http.StatusOK {
+		t.Fatalf("status %d", code)
+	}
+	q := f.history
+	if q.Kind != "payment" || q.Limit != 5 || q.From == nil || q.To == nil || q.From.Format("2006-01-02") != "2026-12-01" || q.To.Format("2006-01-02") != "2027-01-01" {
+		t.Fatalf("query reaching the ledger: %+v", q)
+	}
+
+	code, body := do(t, mux, "GET", "/accounts/"+acc+"/transactions?from=yesterday", "")
+	if code != http.StatusBadRequest || body["code"] != "INVALID_QUERY_PARAM" {
+		t.Fatalf("bad date: %d %v", code, body)
 	}
 }

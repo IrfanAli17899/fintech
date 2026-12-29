@@ -40,6 +40,16 @@ func Summarize(status TransactionStatus, raw TransactionSummary) TransactionSumm
 	return s
 }
 
+// HistoryFilter narrows a statement. Before pages on entry seq; Kind, From and
+// To are optional; From and To bound when the entry was written (From <= t < To).
+type HistoryFilter struct {
+	Before int64
+	Limit  int
+	Kind   TransactionKind
+	From   *time.Time
+	To     *time.Time
+}
+
 type AccountEntry struct {
 	Seq           int64
 	Amount        int64

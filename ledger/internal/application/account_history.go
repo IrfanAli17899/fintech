@@ -17,23 +17,27 @@ type History struct {
 	NextBefore int64 // 0 when there is no further page
 }
 
-// History returns an account's statement newest first, cursor-paginated on entry seq.
-func (s *Service) History(ctx context.Context, accountID uuid.UUID, beforeSeq int64, limit int) (*History, error) {
+// History returns an account's statement newest first, cursor-paginated on
+// entry seq, optionally narrowed by kind and by when entries were written.
+func (s *Service) History(ctx context.Context, accountID uuid.UUID, f domain.HistoryFilter) (*History, error) {
+	if f.From != nil && f.To != nil && !f.From.Before(*f.To) {
+		return nil, domain.ErrInvalidDateRange()
+	}
 	if _, err := s.stores.Accounts.GetByID(ctx, accountID); err != nil {
 		return nil, err
 	}
-	if limit <= 0 {
-		limit = historyDefaultLimit
+	if f.Limit <= 0 {
+		f.Limit = historyDefaultLimit
 	}
-	if limit > historyMaxLimit {
-		limit = historyMaxLimit
+	if f.Limit > historyMaxLimit {
+		f.Limit = historyMaxLimit
 	}
-	entries, err := s.stores.Entries.ListByAccount(ctx, accountID, beforeSeq, limit)
+	entries, err := s.stores.Entries.ListByAccount(ctx, accountID, f)
 	if err != nil {
 		return nil, err
 	}
 	h := &History{Entries: entries}
-	if len(entries) == limit {
+	if len(entries) == f.Limit {
 		h.NextBefore = entries[len(entries)-1].Seq
 	}
 	return h, nil

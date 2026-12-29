@@ -14,8 +14,29 @@ type listAccountsQuery struct {
 }
 
 type historyQuery struct {
-	Limit  int   `query:"limit"`
-	Before int64 `query:"before"`
+	Limit  int    `query:"limit"`
+	Before int64  `query:"before"`
+	Kind   string `query:"kind"`
+	From   string `query:"from"` // RFC 3339
+	To     string `query:"to"`   // RFC 3339
+}
+
+func (q historyQuery) toQuery() (api.HistoryQuery, error) {
+	out := api.HistoryQuery{Before: q.Before, Limit: q.Limit, Kind: q.Kind}
+	for _, p := range []struct {
+		name, raw string
+		dst       **time.Time
+	}{{"from", q.From, &out.From}, {"to", q.To, &out.To}} {
+		if p.raw == "" {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339, p.raw)
+		if err != nil {
+			return out, errdefs.Validationf("INVALID_QUERY_PARAM", "%s must be an RFC 3339 time such as 2026-12-01T00:00:00Z", p.name)
+		}
+		*p.dst = &t
+	}
+	return out, nil
 }
 
 type accountEntryResponse struct {

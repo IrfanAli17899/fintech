@@ -56,8 +56,10 @@ func (l *Ledger) Balance(ctx context.Context, accountID uuid.UUID) (api.Balance,
 	}, nil
 }
 
-func (l *Ledger) History(ctx context.Context, accountID uuid.UUID, p api.Page) (api.HistoryPage, error) {
-	h, err := l.svc.History(ctx, accountID, p.Before, p.Limit)
+func (l *Ledger) History(ctx context.Context, accountID uuid.UUID, q api.HistoryQuery) (api.HistoryPage, error) {
+	h, err := l.svc.History(ctx, accountID, domain.HistoryFilter{
+		Before: q.Before, Limit: q.Limit, Kind: domain.TransactionKind(q.Kind), From: q.From, To: q.To,
+	})
 	if err != nil || h == nil {
 		return api.HistoryPage{}, err
 	}

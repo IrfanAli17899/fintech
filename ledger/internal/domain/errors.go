@@ -42,6 +42,7 @@ var (
 	CodeHoldAlreadySettling      = codes.HoldAlreadySettling
 	CodeDescriptionTooLong       = codes.DescriptionTooLong
 	CodeInvalidMetadata          = codes.InvalidMetadata
+	CodeInvalidDateRange         = codes.InvalidDateRange
 
 	// idempotency
 	CodeIdempotencyKeyExists   = "IDEMPOTENCY_KEY_EXISTS"    // internal: never reaches a caller
@@ -179,6 +180,10 @@ func ErrDescriptionTooLong(n int) *errdefs.Error {
 
 func ErrInvalidMetadata(why string) *errdefs.Error {
 	return errdefs.Validationf(CodeInvalidMetadata, "metadata: %s", why)
+}
+
+func ErrInvalidDateRange() *errdefs.Error {
+	return errdefs.Validationf(CodeInvalidDateRange, "from must be before to")
 }
 
 func ErrHoldAlreadySettling(id uuid.UUID, rail string) *errdefs.Error {

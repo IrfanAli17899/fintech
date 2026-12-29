@@ -19,8 +19,9 @@ type Ledger interface {
 	GetAccount(ctx context.Context, id uuid.UUID) (Account, error)
 	ListAccounts(ctx context.Context, q AccountQuery) ([]Account, error)
 	Balance(ctx context.Context, accountID uuid.UUID) (Balance, error)
-	// History pages an account's entries newest first.
-	History(ctx context.Context, accountID uuid.UUID, p Page) (HistoryPage, error)
+	// History pages an account's entries newest first, optionally narrowed
+	// by kind and by when entries were written.
+	History(ctx context.Context, accountID uuid.UUID, q HistoryQuery) (HistoryPage, error)
 
 	// Post records a balanced transaction. With a deferred rail (card,
 	// swift) it comes back pending and the rail settles or bounces it later.

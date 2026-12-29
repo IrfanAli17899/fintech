@@ -38,5 +38,6 @@ const (
 	HoldAlreadySettling      = "HOLD_ALREADY_SETTLING"
 	DescriptionTooLong       = "DESCRIPTION_TOO_LONG"
 	InvalidMetadata          = "INVALID_METADATA"
+	InvalidDateRange         = "INVALID_DATE_RANGE"
 	IdempotencyKeyReused     = "IDEMPOTENCY_KEY_REUSED"
 )

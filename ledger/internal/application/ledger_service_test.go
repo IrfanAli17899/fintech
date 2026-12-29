@@ -1651,7 +1651,7 @@ func TestHistory_CarriesPostedAt(t *testing.T) {
 	f.post(t, transfer(cash, ali, 1000, uuid.NewString()))
 	f.post(t, hold(ali, shop, 300, uuid.NewString()))
 
-	h, err := f.svc.History(f.ctx, ali, 0, 10)
+	h, err := f.svc.History(f.ctx, ali, domain.HistoryFilter{Limit: 10})
 	must(t, err)
 	if len(h.Entries) != 2 {
 		t.Fatalf("entries = %d", len(h.Entries))
@@ -1997,7 +1997,7 @@ func TestDescriptionAndMetadata(t *testing.T) {
 	if got.Description != "Pharmacy bill #1042" || got.Metadata["clinic"] != "north" || got.Metadata["bill_id"] != "1042" {
 		t.Fatalf("not kept: %q %v", got.Description, got.Metadata)
 	}
-	h, err := f.svc.History(f.ctx, ali, 0, 1)
+	h, err := f.svc.History(f.ctx, ali, domain.HistoryFilter{Limit: 1})
 	must(t, err)
 	if h.Entries[0].Description != "Pharmacy bill #1042" {
 		t.Fatalf("statement line: %+v", h.Entries[0])
@@ -2040,6 +2040,41 @@ func TestKeyReusedWithADifferentRequestIsRefused(t *testing.T) {
 	}
 	if _, replayed, err := f.svc.Post(f.ctx, transfer(cash, ali, 100, key)); err != nil || !replayed {
 		t.Fatalf("the same request must still replay: replayed=%v err=%v", replayed, err)
+	}
+}
+
+func TestHistoryFilters(t *testing.T) {
+	f := setup(t)
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	shop := f.account(t, domain.AccountLiability)
+
+	f.post(t, transfer(cash, ali, 1000, uuid.NewString())) // kind transfer
+	pay := transfer(ali, shop, 100, uuid.NewString())
+	pay.Kind = kindPayment
+	f.post(t, pay)
+	mid, err := f.svc.Now(f.ctx)
+	must(t, err)
+	pay2 := transfer(ali, shop, 50, uuid.NewString())
+	pay2.Kind = kindPayment
+	f.post(t, pay2)
+
+	all, err := f.svc.History(f.ctx, ali, domain.HistoryFilter{})
+	must(t, err)
+	payments, err := f.svc.History(f.ctx, ali, domain.HistoryFilter{Kind: kindPayment})
+	must(t, err)
+	recent, err := f.svc.History(f.ctx, ali, domain.HistoryFilter{From: &mid})
+	must(t, err)
+	early, err := f.svc.History(f.ctx, ali, domain.HistoryFilter{To: &mid})
+	must(t, err)
+	if len(all.Entries) != 3 || len(payments.Entries) != 2 || len(recent.Entries) != 1 || len(early.Entries) != 2 {
+		t.Fatalf("all=%d payments=%d recent=%d early=%d", len(all.Entries), len(payments.Entries), len(recent.Entries), len(early.Entries))
+	}
+	if recent.Entries[0].Amount != 50 {
+		t.Fatalf("from filter: %+v", recent.Entries[0])
+	}
+	if _, err := f.svc.History(f.ctx, ali, domain.HistoryFilter{From: &mid, To: &mid}); !errdefs.Is(err, domain.CodeInvalidDateRange) {
+		t.Fatalf("empty range: want INVALID_DATE_RANGE, got %v", err)
 	}
 }
 
@@ -2123,7 +2158,7 @@ func TestHistory_PagesNewestFirst(t *testing.T) {
 	var before int64
 	pages := 0
 	for {
-		h, err := f.svc.History(f.ctx, ali, before, 3)
+		h, err := f.svc.History(f.ctx, ali, domain.HistoryFilter{Before: before, Limit: 3})
 		must(t, err)
 		pages++
 		for _, e := range h.Entries {
@@ -2143,7 +2178,7 @@ func TestHistory_PagesNewestFirst(t *testing.T) {
 			t.Fatalf("not strictly descending at %d: %v", i, seen)
 		}
 	}
-	h, err := f.svc.History(f.ctx, ali, 0, 1)
+	h, err := f.svc.History(f.ctx, ali, domain.HistoryFilter{Limit: 1})
 	must(t, err)
 	if h.Entries[0].Amount != 106 || h.Entries[0].Direction != domain.EntryDirectionCredit {
 		t.Fatalf("newest entry: %+v", h.Entries[0])
@@ -2152,7 +2187,7 @@ func TestHistory_PagesNewestFirst(t *testing.T) {
 
 func TestHistory_UnknownAccount(t *testing.T) {
 	f := setup(t)
-	_, err := f.svc.History(f.ctx, uuid.New(), 0, 10)
+	_, err := f.svc.History(f.ctx, uuid.New(), domain.HistoryFilter{Limit: 10})
 	if !errdefs.Is(err, domain.CodeAccountNotFound) {
 		t.Fatalf("want ACCOUNT_NOT_FOUND, got %v", err)
 	}

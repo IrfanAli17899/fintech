@@ -80,6 +80,11 @@ func (h *AccountHandler) History(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	hist, err := h.ledger.History(r.Context(), id, api.Page{Before: q.Before, Limit: q.Limit})
+	query, err := q.toQuery()
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	hist, err := h.ledger.History(r.Context(), id, query)
 	httpx.OK(w, toHistoryResponse(hist), err)
 }

@@ -135,9 +135,13 @@ type Summary struct {
 	Settlement string
 }
 
-type Page struct {
-	Before int64 // an entry seq; 0 = newest
-	Limit  int   // 0 = default
+// HistoryQuery pages a statement newest first and optionally narrows it.
+type HistoryQuery struct {
+	Before int64      // an entry seq; 0 = newest
+	Limit  int        // 0 = default
+	Kind   string     // only this transaction kind; "" = all
+	From   *time.Time // entries written at or after
+	To     *time.Time // entries written before
 }
 
 type HistoryPage struct {
