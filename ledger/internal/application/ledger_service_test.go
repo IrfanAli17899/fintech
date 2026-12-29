@@ -146,6 +146,21 @@ func (f fixture) applyAll(t *testing.T, at time.Time) application.OutcomeStats {
 	}
 }
 
+// expireAll expires every hold due at `at`, in batches, so holds earlier runs
+// left behind in the shared database cannot crowd out this test's own.
+func (f fixture) expireAll(t *testing.T, at time.Time) int {
+	t.Helper()
+	total := 0
+	for {
+		n, err := f.svc.ExpireHolds(f.ctx, at, 100)
+		must(t, err)
+		total += n
+		if n < 100 {
+			return total
+		}
+	}
+}
+
 // drain applies everything earlier tests left due in the shared database, so
 // a test's counts cover only its own outcomes.
 func (f fixture) drain(t *testing.T) {
@@ -881,9 +896,7 @@ func TestExpireHolds_VoidsPastDue(t *testing.T) {
 	f.post(t, transfer(cash, ali, 1000, uuid.NewString()))
 	h := f.post(t, holdExpiring(ali, shop, 500, time.Now().Add(-time.Minute)))
 
-	n, err := f.svc.ExpireHolds(f.ctx, time.Now(), 100)
-	must(t, err)
-	if n < 1 {
+	if n := f.expireAll(t, time.Now()); n < 1 {
 		t.Fatalf("expired %d, want at least 1", n)
 	}
 	got, err := f.svc.GetTransaction(f.ctx, h.ID)
@@ -905,8 +918,7 @@ func TestExpireHolds_LeavesFutureAlone(t *testing.T) {
 	f.post(t, transfer(cash, ali, 1000, uuid.NewString()))
 	h := f.post(t, holdExpiring(ali, shop, 500, time.Now().Add(time.Hour)))
 
-	_, err := f.svc.ExpireHolds(f.ctx, time.Now(), 100)
-	must(t, err)
+	f.expireAll(t, time.Now())
 	got, err := f.svc.GetTransaction(f.ctx, h.ID)
 	must(t, err)
 	if got.Status != domain.TransactionStatusPending {
@@ -924,8 +936,7 @@ func TestExpireHolds_PartiallyCapturedReleasesRest(t *testing.T) {
 	_, _, err := f.svc.Capture(f.ctx, application.CaptureCommand{HoldID: h.ID, Amount: 300, IdempotencyKey: uuid.NewString()})
 	must(t, err)
 
-	_, err = f.svc.ExpireHolds(f.ctx, time.Now(), 100)
-	must(t, err)
+	f.expireAll(t, time.Now())
 	a := f.balance(t, ali)
 	if a.Posted != 700 || a.PendingOut != 0 || a.Available != 700 {
 		t.Fatalf("ali: %+v", a)
