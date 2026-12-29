@@ -2458,3 +2458,10 @@ func TestHistory_UnknownAccount(t *testing.T) {
 		t.Fatalf("want ACCOUNT_NOT_FOUND, got %v", err)
 	}
 }
+
+func TestBalance_UnknownAccount(t *testing.T) {
+	f := setup(t)
+	if _, err := f.svc.GetAccountBalance(f.ctx, uuid.New()); !errdefs.Is(err, codes.AccountNotFound) {
+		t.Fatalf("want ACCOUNT_NOT_FOUND, got %v", err)
+	}
+}
