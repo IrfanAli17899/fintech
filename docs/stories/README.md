@@ -45,3 +45,5 @@ Five stories carry most of the lessons:
 | 21a | [Two-phase rail outcomes](021a-two-phase-outcomes.md) | a rail decision and its ledger effect never silently disagree |
 | 21b | [Refund settlement](021b-refund-settlement.md) | a settled refund keeps counting against its original |
 | 21c | [Reconciliation](021c-reconciliation.md) | every way the rail and the ledger can disagree is found and named |
+| 22a | [Operability](022a-operability.md) | run, configure and watch it like a real service |
+| 22b | [Consumer readiness](022b-consumer-readiness.md) | what the importing products need, in the contract |

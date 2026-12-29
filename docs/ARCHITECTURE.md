@@ -7,11 +7,12 @@ cannot see are enforced by `internal/archtest`.
 
 ## Status
 
-Architecture settled at v0.1.0. Everything below is true in the code.
+Architecture settled for v0.1.0 (not yet tagged). Everything below is true in
+the code.
 
 - planned features: the wallet module (first consumer of `api.Ledger`)
 - known limits, deliberately out of scope for now: no authentication on any
-  endpoint; no metrics or tracing; rails are simulators; the outbox (see
+  endpoint; rails are simulators; the outbox (see
   Decisions) is not built, so a rail can hold an attempt the ledger never
   committed, which reconciliation reports as `orphan_attempt`; no
   chargebacks yet: the card rail supports merchant refunds, and
@@ -24,7 +25,7 @@ Business modules sit at the root, one folder each; `cmd/` holds binaries,
 this repo.
 
 ```
-cmd/server/main.go               composition root: migrate, wire, routes, jobs, shutdown
+cmd/server/main.go               loads settings, starts telemetry, lists the modules, runs
 
 <module>/                        ledger/, rails/; later wallet/, identity/ ...
   api/                           inbound contract: what the module offers; consumers import
@@ -42,9 +43,14 @@ cmd/server/main.go               composition root: migrate, wire, routes, jobs, 
     adapter/                     api over application; the only domain <-> api mapping
     transport/http/              handlers + JSON DTOs; depend on api only
 
+internal/app/                    the composition root: migrates, seeds, serves module
+                                 routes with /healthz and /readyz, starts and stops modules
+internal/config/                 this deployment's settings and their checks
 internal/archtest/               tests that enforce the dependency rules below
-platform/                        infrastructure with no module knowledge: database, errdefs,
-                                 httpx, scheduler
+platform/                        infrastructure with no module knowledge: config (reads
+                                 .env and the environment), database, errdefs, httpx,
+                                 obs (logs, traces, metrics), scheduler
+deploy/grafana/                  the provisioned dashboard for the local stack
 ```
 
 A module's `api/`, `codes/`, `ports/` and root package are importable by
@@ -117,6 +123,8 @@ Jobs are application use cases (`job_*.go`). `module.go` schedules them via
 replicas: a lease or `SKIP LOCKED` held for the duration of the work, never
 just the select.
 
+Each job takes its "now" from the database (see Decisions).
+
 - `outcomes`: two-phase rail outcomes (rail decides, ledger applies, ack)
 - `expire-holds`: one transaction per internal hold
 - `reconcile`: compares rails with the ledger every 15 minutes, logs findings
@@ -162,6 +170,36 @@ just the select.
 - the outbox is the planned fix for initiating a rail inside the ledger's
   transaction: commit pending first, then initiate. It removes the second
   connection and the orphan window
+- one clock: every stored or compared time comes from Postgres. Jobs read
+  `now()` once per run, default expiries and `settle_after` are computed in
+  SQL, and archtest forbids `time.Now` in any module. Two application hosts a
+  few minutes apart would otherwise each see the other's leases as expired.
+  Latency is measured with `platform/obs.StartTimer`, never stored
+- a transaction balances twice over: the application validates it, and
+  deferred constraint triggers refuse at COMMIT any transaction with fewer
+  than two entries or unequal debits and credits
+- two dates per transaction: `created_at` / `posted_at` are the ledger's
+  (immutable, drive ordering and audit); `effective_at` is the caller's
+  business date, never in the future, at most `LEDGER_MAX_BACKDATE` (default
+  30 days) in the past. Statements order by entry sequence and filter by
+  effective date. No period close yet
+- `description` and `metadata` belong to the caller, for display; the ledger
+  never reads them. Everything the caller chose is in the idempotency hash,
+  so a key reused with a different request is refused, not replayed
+- products that embed the ledger keep their own transaction: they write their
+  change and an intent row together, then post to the ledger with the intent
+  id as the idempotency key, retrying until it lands; reconciliation catches
+  what never does. No `PostInTx`: a transaction cannot cross a module
+  boundary, and could not cross the network when the ledger runs as a service
+- observability is OpenTelemetry over OTLP, off when no endpoint is set:
+  a span per request (named by route), use case, query, rail call and worker
+  outcome; ledger metrics (transactions, outcomes, rail latency, worker
+  backlog and lag, findings); JSON logs carrying `trace_id` and `request_id`.
+  Refusals with a code are tagged, not failed: only internal errors count as
+  errors
+- configuration is read once at start-up from the environment, with `.env`
+  (or `ENV_FILE`) filling gaps; a real environment variable always wins, and
+  a bad start reports every problem at once
 - docs: this file and the code always describe the system as it is now, and
   every change updates them. `docs/stories` is a dated journal of why; a story
   is never rewritten to match later code
@@ -178,8 +216,6 @@ Deliberately not done yet. Each line: what, why it waits, where it lands.
 - incremental authorization (raise a hold before capture): additive, no consumer yet; Build 3
 - merchant-chosen capture amount on card holds: card settles the full authorization today; Build 3
 - outbox (call rails after the ledger commits): bigger change, reconciliation covers the gap; capstone, reusing dukan's `pkg/outbox`
-- structured logging (`slog`), request ids, metrics, traces: the outcome worker is the showcase; capstone
-- composition root as an `app` package (module interface, `/healthz`, `/readyz`, panic-recovery middleware): worth it when a second module serves HTTP; with the wallet
 - a fresh schema per test (dukan's `testdb.Fresh`) or testcontainers: would remove `drain()` and `-p 1`; capstone
 - reconciliation watermark (only attempts changed since the last clean run): a full scan is fine at this size; capstone
 - statements as an async read model (CQRS): only if read load demands it; capstone
@@ -187,6 +223,9 @@ Deliberately not done yet. Each line: what, why it waits, where it lands.
 - `platform/` as its own repository: dukan depends on it too; when a third consumer appears
 - `internal/archtest` as its own library: dukan carries a drifted copy; extract once both repos share one module layout, after evaluating `go-arch-lint` and `arch-go` (neither checks SQL schema ownership, which this one does)
 - a clearer error than `INVALID_JSON` for a fractional amount: cosmetic
+- period close (nothing may land before a closed month): needs an accounting calendar; with reporting
+- get-or-create for accounts (callers handle `ACCOUNT_EXISTS` today): convenience; with the wallet
+- alerting rules on the dashboard's signals (divergences, worker lag): with a real deployment
 
 ## Not this
 
