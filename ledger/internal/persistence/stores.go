@@ -52,3 +52,7 @@ func NewUnitOfWork(tx database.TxRunner, stores Stores) *UnitOfWork {
 func (u *UnitOfWork) Do(ctx context.Context, fn func(Stores) error) error {
 	return u.tx.InTx(ctx, func(tx *sql.Tx) error { return fn(u.stores.WithTx(tx)) })
 }
+
+func (u *UnitOfWork) Snapshot(ctx context.Context, fn func(Stores) error) error {
+	return u.tx.InSnapshot(ctx, func(tx *sql.Tx) error { return fn(u.stores.WithTx(tx)) })
+}

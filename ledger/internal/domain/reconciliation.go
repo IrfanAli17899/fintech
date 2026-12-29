@@ -37,6 +37,8 @@ const (
 	ReasonRefundNotVoided      = "refund_not_voided"      // rail refused, refund child not voided
 	ReasonRefundOrphan         = "refund_orphan"          // rail refunded a child the ledger lacks
 	ReasonRefundNeverSent      = "refund_never_sent"      // pending refund child the rail never heard of
+	ReasonAmountMismatch       = "amount_mismatch"        // rail and ledger amounts differ
+	ReasonCurrencyMismatch     = "currency_mismatch"      // rail and ledger currencies differ
 )
 
 // Finding is one thing reconciliation could not make agree.
@@ -66,6 +68,8 @@ type TransactionState struct {
 	ID       uuid.UUID
 	Status   TransactionStatus
 	Captured int64 // posted by capture children
+	Total    int64
+	Currency string
 }
 
 // TrialBalanceLine is every entry's sum for one currency and account type.

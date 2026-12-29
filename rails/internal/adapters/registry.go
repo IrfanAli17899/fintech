@@ -120,7 +120,7 @@ func (r *Registry) Attempts(ctx context.Context, afterRef string, limit int) ([]
 	for i, a := range page {
 		out[i] = ports.AttemptRecord{
 			Rail: a.Rail, Ref: a.Ref, TransactionID: a.TransactionID,
-			Amount: a.Amount, CreatedAt: a.CreatedAt, Outcomes: byRef[a.Ref],
+			Amount: a.Amount, Currency: a.Currency, CreatedAt: a.CreatedAt, Outcomes: byRef[a.Ref],
 		}
 	}
 	return out, nil

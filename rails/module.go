@@ -27,8 +27,8 @@ func New(db *database.DB) *Module {
 		attempts,
 		outcomes,
 		adapters.NullRail{},
-		adapters.NewRTPRail("raast", "PKR"),
-		adapters.NewRTPRail("sarie", "SAR"),
+		adapters.NewRTPRail(store, "raast", "PKR"),
+		adapters.NewRTPRail(store, "sarie", "SAR"),
 		adapters.NewCardRail(store, 48*time.Hour),
 		adapters.NewSwiftRail(store, 72*time.Hour),
 	)}

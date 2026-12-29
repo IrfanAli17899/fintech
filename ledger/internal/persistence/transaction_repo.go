@@ -162,7 +162,9 @@ func (r *TransactionRepo) MarkPosted(ctx context.Context, id uuid.UUID) (time.Ti
 // id; ids with no transaction are absent. For reconciliation.
 func (r *TransactionRepo) States(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]domain.TransactionState, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT t.id, t.status, s.captured
+		SELECT t.id, t.status, s.captured, s.total,
+			(SELECT a.currency FROM ledger.entries e JOIN ledger.accounts a ON a.id = e.account_id
+			 WHERE e.transaction_id = t.id LIMIT 1)
 		FROM ledger.transactions t
 		JOIN ledger.transaction_summaries s ON s.id = t.id
 		WHERE t.id = ANY($1)`, ids)
@@ -174,7 +176,7 @@ func (r *TransactionRepo) States(ctx context.Context, ids []uuid.UUID) (map[uuid
 	out := make(map[uuid.UUID]domain.TransactionState, len(ids))
 	for rows.Next() {
 		var s domain.TransactionState
-		if err := rows.Scan(&s.ID, &s.Status, &s.Captured); err != nil {
+		if err := rows.Scan(&s.ID, &s.Status, &s.Captured, &s.Total, &s.Currency); err != nil {
 			return nil, errdefs.Internalf(err, "scan transaction state")
 		}
 		out[s.ID] = s

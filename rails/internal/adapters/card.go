@@ -2,6 +2,7 @@ package adapters
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -88,6 +89,17 @@ func (c *CardRail) Reverse(ctx context.Context, ref, key string, amount int64) e
 	return c.store.locked(ctx, ref, func(a *domain.Attempt, r txRepos) error {
 		if a.State != domain.AttemptSettled {
 			return fmt.Errorf("refund %s (%s): %w", ref, a.State, domain.ErrWrongState)
+		}
+		if _, err := r.outcomes.Get(ctx, ref, domain.OutcomeRefund, key); errors.Is(err, domain.ErrOutcomeNotFound) {
+			refunded, err := r.outcomes.RefundedTotal(ctx, ref)
+			if err != nil {
+				return err
+			}
+			if refunded+amount > a.Amount {
+				return fmt.Errorf("refund %s of %d after %d of %d: %w", ref, amount, refunded, a.Amount, domain.ErrRefundExceeds)
+			}
+		} else if err != nil {
+			return err
 		}
 		if err := r.outcomes.Create(ctx, domain.Outcome{Ref: ref, Kind: domain.OutcomeRefund, Key: key, Amount: amount}); err != nil {
 			return err

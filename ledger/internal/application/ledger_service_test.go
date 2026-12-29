@@ -1796,6 +1796,22 @@ func hasFinding(fs []domain.Finding, kind domain.FindingKind, reason string) boo
 	return false
 }
 
+func TestReconcile_InstantRailIsRecorded(t *testing.T) {
+	f := setup(t)
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	x := transfer(cash, ali, 300, uuid.NewString())
+	x.Kind, x.Rail = kindTopup, "raast"
+	got := f.post(t, x)
+	var n int
+	must(t, f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM rails.attempts WHERE ref = $1 AND state = 'settled'`, got.RailRef).Scan(&n))
+	var o int
+	must(t, f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM rails.outcomes WHERE ref = $1`, got.RailRef).Scan(&o))
+	if n != 1 || o != 0 {
+		t.Fatalf("want one settled attempt and no outcome, got %d attempts, %d outcomes", n, o)
+	}
+}
+
 func TestReconcile_OrphanAttempt(t *testing.T) {
 	f := setup(t)
 	rail, _ := rails.New(connectTestDB(t)).Registry().Get("card")
@@ -1896,6 +1912,19 @@ func TestReconcile_RefundNeverSent(t *testing.T) {
 	}
 }
 
+func TestReconcile_AmountAndCurrencyMismatch(t *testing.T) {
+	f := setup(t)
+	h := cardHold(t, f)
+	_, err := f.db.ExecContext(f.ctx, `UPDATE rails.attempts SET amount = amount + 1, currency = 'USD' WHERE ref = $1`, h.RailRef)
+	must(t, err)
+	fs := f.reconcileLater(t, h.RailRef, h.ID)
+	if !hasFinding(fs, domain.FindingDivergence, domain.ReasonAmountMismatch) || !hasFinding(fs, domain.FindingDivergence, domain.ReasonCurrencyMismatch) {
+		t.Fatalf("want amount_mismatch and currency_mismatch, got %+v", fs)
+	}
+	_, err = f.db.ExecContext(f.ctx, `UPDATE rails.attempts SET amount = amount - 1, currency = 'PKR' WHERE ref = $1`, h.RailRef)
+	must(t, err)
+}
+
 func TestReconcile_HealthyFlowsReportNothing(t *testing.T) {
 	f := setup(t)
 	f.drain(t)
@@ -1914,6 +1943,10 @@ func TestReconcile_HealthyFlowsReportNothing(t *testing.T) {
 	x.Kind, x.Rail = kindTopup, "swift"
 	bounced := f.post(t, x)
 
+	y := transfer(cash, ali, 300, uuid.NewString())
+	y.Kind, y.Rail = kindTopup, "raast"
+	instant := f.post(t, y)
+
 	f.applyAll(t, time.Now().Add(96*time.Hour))
 
 	for _, c := range []struct {
@@ -1922,6 +1955,7 @@ func TestReconcile_HealthyFlowsReportNothing(t *testing.T) {
 	}{
 		{settled.RailRef, *settled.ParentID}, {"", refund.ID},
 		{cancelled.RailRef, cancelled.ID}, {bounced.RailRef, bounced.ID},
+		{instant.RailRef, instant.ID},
 	} {
 		if fs := f.reconcileLater(t, c.ref, c.id); len(fs) != 0 {
 			t.Fatalf("healthy flow reported: %+v", fs)

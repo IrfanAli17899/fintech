@@ -109,6 +109,7 @@ type AttemptRecord struct {
 	Ref           string
 	TransactionID uuid.UUID
 	Amount        int64
+	Currency      string
 	CreatedAt     time.Time
 	Outcomes      []OutcomeRecord
 }

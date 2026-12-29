@@ -39,6 +39,11 @@ func (s Store) initiate(ctx context.Context, a domain.Attempt) error {
 	})
 }
 
+// record inserts an attempt with no outcomes, for a rail that decided at once.
+func (s Store) record(ctx context.Context, a domain.Attempt) error {
+	return s.attempts.Create(ctx, a)
+}
+
 // locked runs fn with the attempt's row locked, inside one transaction.
 func (s Store) locked(ctx context.Context, ref string, fn func(a *domain.Attempt, r txRepos) error) error {
 	return s.tx.InTx(ctx, func(tx *sql.Tx) error {

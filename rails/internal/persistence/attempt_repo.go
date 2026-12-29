@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 
 	"github.com/irfanali17899/fintech/platform/database"
 	"github.com/irfanali17899/fintech/platform/errdefs"
@@ -21,16 +22,34 @@ func scanAttempt(row interface{ Scan(...any) error }, a *domain.Attempt) error {
 	return row.Scan(&a.Ref, &a.Rail, &a.TransactionID, &a.Amount, &a.Currency, &a.State, &a.SettleAfter, &a.Reason, &a.CreatedAt, &a.UpdatedAt)
 }
 
-// Create inserts an attempt; ON CONFLICT DO NOTHING makes Initiate idempotent
-// on ref, which rails derive from the transaction id.
+// Create inserts an attempt, initiated unless a.State says otherwise. A retry
+// of the same request is a no-op, which makes Initiate idempotent on ref
+// (rails derive it from the transaction id); a retry that differs is refused.
 func (r *AttemptRepo) Create(ctx context.Context, a domain.Attempt) error {
-	_, err := r.db.ExecContext(ctx, `
-		INSERT INTO rails.attempts (ref, rail, transaction_id, amount, currency, settle_after)
-		VALUES ($1, $2, $3, $4, $5, now() + $6::bigint * interval '1 microsecond')
+	state := a.State
+	if state == "" {
+		state = domain.AttemptInitiated
+	}
+	res, err := r.db.ExecContext(ctx, `
+		INSERT INTO rails.attempts (ref, rail, transaction_id, amount, currency, state, settle_after)
+		VALUES ($1, $2, $3, $4, $5, $6, now() + $7::bigint * interval '1 microsecond')
 		ON CONFLICT (ref) DO NOTHING`,
-		a.Ref, a.Rail, a.TransactionID, a.Amount, a.Currency, a.SettleIn.Microseconds())
+		a.Ref, a.Rail, a.TransactionID, a.Amount, a.Currency, state, a.SettleIn.Microseconds())
 	if err != nil {
 		return errdefs.Internalf(err, "create rail attempt")
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return nil
+	}
+	var same bool
+	err = r.db.QueryRowContext(ctx, `
+		SELECT rail = $2 AND transaction_id = $3 AND amount = $4 AND currency = $5
+		FROM rails.attempts WHERE ref = $1`, a.Ref, a.Rail, a.TransactionID, a.Amount, a.Currency).Scan(&same)
+	if err != nil {
+		return errdefs.Internalf(err, "compare rail attempt")
+	}
+	if !same {
+		return fmt.Errorf("attempt %s: %w", a.Ref, domain.ErrConflictingRetry)
 	}
 	return nil
 }

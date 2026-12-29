@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/irfanali17899/fintech/ledger/internal/domain"
+	"github.com/irfanali17899/fintech/ledger/internal/persistence"
 	"github.com/irfanali17899/fintech/ledger/ports"
 	"go.opentelemetry.io/otel/attribute"
 )
@@ -68,7 +69,17 @@ func (s *Service) Reconcile(ctx context.Context, at time.Time) (*domain.Reconcil
 		}
 	}
 
-	rep.TrialBalance, err = s.stores.Entries.TrialBalance(ctx)
+	// one snapshot, so a write landing between the two reads cannot make a
+	// healthy ledger look unbalanced or drifted
+	var drift []domain.BalanceMismatch
+	err = s.uow.Snapshot(ctx, func(r persistence.Stores) error {
+		var err error
+		if rep.TrialBalance, err = r.Entries.TrialBalance(ctx); err != nil {
+			return err
+		}
+		drift, err = r.Balances.Verify(ctx)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -78,10 +89,6 @@ func (s *Service) Reconcile(ctx context.Context, at time.Time) (*domain.Reconcil
 			currency, t.Debits, t.Credits, t.PendingDebits, t.PendingCredits)})
 	}
 
-	drift, err := s.stores.Balances.Verify(ctx)
-	if err != nil {
-		return nil, err
-	}
 	for _, m := range drift {
 		rep.Add(domain.Finding{Kind: domain.FindingBalanceDrift, TransactionID: uuid.Nil,
 			Detail: fmt.Sprintf("account %s cached %+v live %+v", m.AccountID, m.Cached, m.Live)})
@@ -121,6 +128,12 @@ func checkAttempt(rep *domain.ReconciliationReport, a ports.AttemptRecord, state
 		}
 		return
 	}
+	if a.Amount != t.Total {
+		diverge(domain.ReasonAmountMismatch, t.ID, fmt.Sprintf("rail holds %d, ledger transaction is %d", a.Amount, t.Total))
+	}
+	if a.Currency != t.Currency {
+		diverge(domain.ReasonCurrencyMismatch, t.ID, fmt.Sprintf("rail holds %s, ledger accounts are %s", a.Currency, t.Currency))
+	}
 
 	for _, o := range a.Outcomes {
 		if o.Kind == ports.OutcomeRefund {
@@ -146,6 +159,8 @@ func checkAttempt(rep *domain.ReconciliationReport, a ports.AttemptRecord, state
 					diverge(domain.ReasonSettledNotCredited, t.ID, fmt.Sprintf("rail settled %d, ledger %s with nothing captured", a.Amount, t.Status))
 				case t.Status == domain.TransactionStatusPending && o.Applied:
 					diverge(domain.ReasonSettledButPending, t.ID, "settlement applied but the hold is still pending")
+				case o.Applied && t.Captured != o.Amount:
+					diverge(domain.ReasonAmountMismatch, t.ID, fmt.Sprintf("rail settled %d, ledger captured %d", o.Amount, t.Captured))
 				}
 			case ports.DecisionBounced:
 				switch {
@@ -171,6 +186,9 @@ func checkAttempt(rep *domain.ReconciliationReport, a ports.AttemptRecord, state
 			if err != nil || !found {
 				diverge(domain.ReasonRefundOrphan, t.ID, fmt.Sprintf("rail refund %q names no ledger refund child", o.Key))
 				continue
+			}
+			if child.Total != o.Amount {
+				diverge(domain.ReasonAmountMismatch, childID, fmt.Sprintf("rail refund is %d, refund child is %d", o.Amount, child.Total))
 			}
 			if !o.Applied {
 				continue

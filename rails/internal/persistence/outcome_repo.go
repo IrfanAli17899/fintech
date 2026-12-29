@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/irfanali17899/fintech/platform/database"
@@ -23,16 +24,39 @@ func scanOutcome(row interface{ Scan(...any) error }, o *domain.Outcome) error {
 		&o.AttemptCount, &o.NextAttemptAt, &o.LastError, &o.CreatedAt, &o.UpdatedAt)
 }
 
-// Create records an outcome request; repeats of the same (ref, kind, key) are no-ops.
+// Create records an outcome request; a repeat of the same (ref, kind, key)
+// and amount is a no-op, a repeat with another amount is refused.
 func (r *OutcomeRepo) Create(ctx context.Context, o domain.Outcome) error {
-	_, err := r.db.ExecContext(ctx, `
+	res, err := r.db.ExecContext(ctx, `
 		INSERT INTO rails.outcomes (ref, kind, key, amount)
 		VALUES ($1, $2, $3, $4)
 		ON CONFLICT (ref, kind, key) DO NOTHING`, o.Ref, o.Kind, o.Key, o.Amount)
 	if err != nil {
 		return errdefs.Internalf(err, "create outcome")
 	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return nil
+	}
+	existing, err := r.Get(ctx, o.Ref, o.Kind, o.Key)
+	if err != nil {
+		return err
+	}
+	if existing.Amount != o.Amount {
+		return fmt.Errorf("%s outcome %s/%q: %w", o.Kind, o.Ref, o.Key, domain.ErrConflictingRetry)
+	}
 	return nil
+}
+
+// RefundedTotal is the sum of refunds requested on ref that were not refused.
+func (r *OutcomeRepo) RefundedTotal(ctx context.Context, ref string) (int64, error) {
+	var n int64
+	err := r.db.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(amount), 0) FROM rails.outcomes
+		WHERE ref = $1 AND kind = 'refund' AND state <> 'bounced'`, ref).Scan(&n)
+	if err != nil {
+		return 0, errdefs.Internalf(err, "refunded total")
+	}
+	return n, nil
 }
 
 func (r *OutcomeRepo) Get(ctx context.Context, ref string, kind domain.OutcomeKind, key string) (*domain.Outcome, error) {

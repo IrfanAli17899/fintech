@@ -162,6 +162,31 @@ func TestCard_RefundsOnlyAfterSettleAndMultiplePartials(t *testing.T) {
 	if a.State != domain.AttemptSettled {
 		t.Fatalf("refunds must not change the attempt's state: %s", a.State)
 	}
+	if err := c.Reverse(ctx, ref, "k3", 301); !errors.Is(err, domain.ErrRefundExceeds) {
+		t.Fatalf("700 of 1000 refunded, 301 more: want ErrRefundExceeds, got %v", err)
+	}
+	if err := c.Reverse(ctx, ref, "k2", 250); !errors.Is(err, domain.ErrConflictingRetry) {
+		t.Fatalf("same key, other amount: want ErrConflictingRetry, got %v", err)
+	}
+	if err := c.Reverse(ctx, ref, "k3", 300); err != nil {
+		t.Fatalf("the last 300 fits: %v", err)
+	}
+}
+
+func TestCard_RetryWithOtherAmountIsRefused(t *testing.T) {
+	c, _ := setupCard(t)
+	id := uuid.New()
+	req := ports.RailInitiateRequest{TransactionID: id, Amount: 1000, Currency: "PKR", Kind: "topup"}
+	if _, err := c.Initiate(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Initiate(context.Background(), req); err != nil {
+		t.Fatalf("an identical retry is a no-op: %v", err)
+	}
+	req.Amount = 999
+	if _, err := c.Initiate(context.Background(), req); !errors.Is(err, domain.ErrConflictingRetry) {
+		t.Fatalf("want ErrConflictingRetry, got %v", err)
+	}
 }
 
 func TestCard_ConcurrentSettleAndCancelOneWins(t *testing.T) {
