@@ -4,8 +4,8 @@ A double-entry ledger in Go, built as a modular monolith: money moves through
 balanced, append-only transactions, and external payment rails (simulated
 card, SWIFT and instant bank transfers) sit behind a port the ledger owns.
 
-> **Not production software.** There is no authentication, the payment rails
-> are simulators, and there are no metrics yet. It is a study in getting the
+> **Not production software.** There is no authentication and the payment
+> rails are simulators. It is a study in getting the
 > money path right: idempotency, holds, refunds, and keeping a ledger and an
 > external rail from silently disagreeing.
 

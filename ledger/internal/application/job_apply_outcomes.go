@@ -214,7 +214,7 @@ func (s *Service) applyOutcome(ctx context.Context, o ports.Outcome) (string, er
 // OutcomesJob drains due outcomes in leased batches; wrap it in a scheduler.Loop.
 func (s *Service) OutcomesJob(batchSize int) func(context.Context) {
 	return func(ctx context.Context) {
-		for {
+		for ctx.Err() == nil {
 			now, err := s.Now(ctx)
 			if err != nil {
 				slog.ErrorContext(ctx, "outcomes job failed", "error", err)

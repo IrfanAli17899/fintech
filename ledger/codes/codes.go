@@ -22,6 +22,8 @@ const (
 	AmountTooLarge           = "AMOUNT_TOO_LARGE"
 	CurrencyMismatch         = "CURRENCY_MISMATCH"
 	DuplicateAccount         = "DUPLICATE_ACCOUNT"
+	OwnerIDTooLong           = "OWNER_ID_TOO_LONG"
+	IdempotencyKeyTooLong    = "IDEMPOTENCY_KEY_TOO_LONG"
 	TooManyEntries           = "TOO_MANY_ENTRIES"
 	PendingOnInstantRail     = "PENDING_ON_INSTANT_RAIL"
 	InsufficientFunds        = "INSUFFICIENT_FUNDS"

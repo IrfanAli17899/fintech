@@ -39,7 +39,7 @@ func (r *Registry) ClaimDue(ctx context.Context, now time.Time, lease time.Durat
 		claimed, err = r.outcomes.WithTx(tx).ClaimDue(ctx, now, lease, limit)
 		return err
 	})
-	if err != nil {
+	if err != nil || len(claimed) == 0 {
 		return nil, err
 	}
 

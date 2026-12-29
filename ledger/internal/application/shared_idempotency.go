@@ -23,6 +23,9 @@ func claimKey(ctx context.Context, keys *persistence.IdempotencyRepo, scope doma
 	if key == "" {
 		return nil, domain.ErrIdempotencyKeyRequired()
 	}
+	if len(key) > domain.MaxIdempotencyKey {
+		return nil, domain.ErrIdempotencyKeyTooLong(len(key))
+	}
 	_, err := keys.Insert(ctx, scope, key, hash, rt)
 	if err == nil {
 		return nil, nil

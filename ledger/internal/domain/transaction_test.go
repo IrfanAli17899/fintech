@@ -45,6 +45,8 @@ func TestTransaction_Validate(t *testing.T) {
 		{"valid pending", func(x *Transaction) { x.Status = TransactionStatusPending }, ""},
 		{"any product kind is valid", func(x *Transaction) { x.Kind = "pharmacy_sale" }, ""},
 		{"empty kind", func(x *Transaction) { x.Kind = "" }, CodeInvalidTransactionKind},
+		{"blank kind", func(x *Transaction) { x.Kind = "   " }, CodeInvalidTransactionKind},
+		{"control character in kind", func(x *Transaction) { x.Kind = "pay\x00ment" }, CodeInvalidTransactionKind},
 		{"kind too long", func(x *Transaction) { x.Kind = TransactionKind(strings.Repeat("x", 65)) }, CodeInvalidTransactionKind},
 		{"empty status", func(x *Transaction) { x.Status = "" }, CodeInvalidTransactionStatus},
 		{"voided not allowed as input", func(x *Transaction) { x.Status = TransactionStatusVoided }, CodeInvalidTransactionStatus},

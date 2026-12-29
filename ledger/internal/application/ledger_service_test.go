@@ -2433,6 +2433,21 @@ func TestHistory_PagesNewestFirst(t *testing.T) {
 	if h.Entries[0].Amount != 106 || h.Entries[0].Direction != domain.EntryDirectionCredit {
 		t.Fatalf("newest entry: %+v", h.Entries[0])
 	}
+	// 7 entries in pages of 7: no promise of an empty next page
+	h, err = f.svc.History(f.ctx, ali, domain.HistoryFilter{Limit: 7})
+	must(t, err)
+	if len(h.Entries) != 7 || h.NextBefore != 0 {
+		t.Fatalf("exact page: %d entries, next %d", len(h.Entries), h.NextBefore)
+	}
+}
+
+func TestIdempotencyKeyLength(t *testing.T) {
+	f := setup(t)
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	if _, _, err := f.svc.Post(f.ctx, transfer(cash, ali, 1, strings.Repeat("k", domain.MaxIdempotencyKey+1))); !errdefs.Is(err, domain.CodeIdempotencyKeyTooLong) {
+		t.Fatalf("want IDEMPOTENCY_KEY_TOO_LONG, got %v", err)
+	}
 }
 
 func TestHistory_UnknownAccount(t *testing.T) {

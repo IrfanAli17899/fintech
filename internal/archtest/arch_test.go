@@ -53,7 +53,9 @@ func TestCheckerCatchesEveryRule(t *testing.T) {
 		"orders/internal/application: module orders may use module catalog only through api, codes or ports, imports catalog/internal/domain",
 		"orders/internal/persistence: SQL references schema catalog, owned by another module",
 		"orders/migrations/001.up.sql: migration references schema catalog",
+		"payments/internal/application calls time.Now: stored and compared times come from the database's clock",
 		"payments/internal/application: module payments does not declare a dependency on module catalog",
+		"payments/internal/persistence: SQL references schema catalog, owned by another module",
 		"platform/database: platform must not depend on module catalog",
 		"tools/seed: only cmd/ may import module wiring catalog",
 	}

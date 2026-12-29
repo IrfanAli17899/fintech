@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/irfanali17899/fintech/platform/errdefs"
@@ -20,6 +21,8 @@ func TestAccount_Validate(t *testing.T) {
 		{"empty owner id", func(a *Account) { a.OwnerID = "" }, CodeOwnerIDRequired},
 		{"lowercase currency", func(a *Account) { a.Currency = "pkr" }, CodeInvalidCurrency},
 		{"short currency", func(a *Account) { a.Currency = "PK" }, CodeInvalidCurrency},
+		{"not an ISO 4217 code", func(a *Account) { a.Currency = "ABC" }, CodeInvalidCurrency},
+		{"owner id too long", func(a *Account) { a.OwnerID = strings.Repeat("x", MaxOwnerID+1) }, CodeOwnerIDTooLong},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

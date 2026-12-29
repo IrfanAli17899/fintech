@@ -28,6 +28,8 @@ var (
 	CodeAmountTooLarge           = codes.AmountTooLarge
 	CodeCurrencyMismatch         = codes.CurrencyMismatch
 	CodeDuplicateAccount         = codes.DuplicateAccount
+	CodeOwnerIDTooLong           = codes.OwnerIDTooLong
+	CodeIdempotencyKeyTooLong    = codes.IdempotencyKeyTooLong
 	CodeTooManyEntries           = codes.TooManyEntries
 	CodePendingOnInstantRail     = codes.PendingOnInstantRail
 	CodeInsufficientFunds        = codes.InsufficientFunds
@@ -72,10 +74,18 @@ func ErrInvalidOwnerType(o OwnerType) *errdefs.Error {
 	return errdefs.Validationf(CodeInvalidOwnerType, "owner type %q is not valid", o)
 }
 func ErrInvalidCurrency(c string) *errdefs.Error {
-	return errdefs.Validationf(CodeInvalidCurrency, "currency %q must be 3 uppercase letters", c)
+	return errdefs.Validationf(CodeInvalidCurrency, "currency %q is not an ISO 4217 code", c)
 }
 func ErrOwnerIDRequired() *errdefs.Error {
 	return errdefs.Validationf(CodeOwnerIDRequired, "owner id is required")
+}
+
+func ErrOwnerIDTooLong(n int) *errdefs.Error {
+	return errdefs.Validationf(CodeOwnerIDTooLong, "owner id is at most %d characters, got %d", MaxOwnerID, n)
+}
+
+func ErrIdempotencyKeyTooLong(n int) *errdefs.Error {
+	return errdefs.Validationf(CodeIdempotencyKeyTooLong, "idempotency key is at most %d characters, got %d", MaxIdempotencyKey, n)
 }
 
 // --- transactions ---

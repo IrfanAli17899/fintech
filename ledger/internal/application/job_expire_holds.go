@@ -62,7 +62,7 @@ func (s *Service) ExpireHolds(ctx context.Context, now time.Time, batchSize int)
 // ExpirerJob drains due holds; wrap it in a scheduler.Loop.
 func (s *Service) ExpirerJob(batchSize int) func(context.Context) {
 	return func(ctx context.Context) {
-		for {
+		for ctx.Err() == nil {
 			now, err := s.Now(ctx)
 			if err != nil {
 				slog.ErrorContext(ctx, "expire holds job failed", "error", err)

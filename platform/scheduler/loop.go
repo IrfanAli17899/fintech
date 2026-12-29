@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"log/slog"
+	"runtime/debug"
 	"time"
 )
 
@@ -41,7 +42,7 @@ func (l *Loop) Start(ctx context.Context) {
 func (l *Loop) run(ctx context.Context) {
 	defer func() {
 		if p := recover(); p != nil {
-			slog.ErrorContext(ctx, "job panicked", "job", l.name, "panic", p)
+			slog.ErrorContext(ctx, "job panicked", "job", l.name, "panic", p, "stack", string(debug.Stack()))
 		}
 	}()
 	l.fn(ctx)

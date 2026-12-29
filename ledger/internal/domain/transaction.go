@@ -9,7 +9,9 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 )
@@ -45,7 +47,9 @@ var validEntryDirection = map[EntryDirection]bool{
 const (
 	MaxEntryAmount int64 = 1_000_000_000_000_000
 	MaxEntries           = 100
-	DefaultHoldTTL       = 7 * 24 * time.Hour
+	// MaxIdempotencyKey bounds a caller's key; a UUID is 36.
+	MaxIdempotencyKey = 255
+	DefaultHoldTTL    = 7 * 24 * time.Hour
 	// RailInternal is the rail for money that never leaves the ledger.
 	RailInternal = "internal"
 	// SettlementGrace is added to a rail's settlement delay when deriving a
@@ -132,8 +136,18 @@ func (t Transaction) SumsByAccount() map[uuid.UUID]AccountSums {
 	return sums
 }
 
+// Valid kinds are 1 to 64 printable characters, not all spaces: they are
+// shown on statements and filtered on.
 func (k TransactionKind) Valid() bool {
-	return k != "" && len(k) <= 64
+	if len(k) > 64 || strings.TrimSpace(string(k)) == "" {
+		return false
+	}
+	for _, r := range string(k) {
+		if !unicode.IsPrint(r) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s TransactionStatus) Valid() bool {

@@ -87,8 +87,6 @@ func (r *EntryRepo) ListByTransaction(ctx context.Context, txID uuid.UUID) ([]do
 	return out, nil
 }
 
-// ListByAccount returns an account's entries newest first, each with its
-// transaction's header. beforeSeq == 0 means start from the newest.
 // TrialBalance sums every entry by currency and account type, split into
 // posted and pending money. Within a currency, debits must equal credits.
 func (r *EntryRepo) TrialBalance(ctx context.Context) ([]domain.TrialBalanceLine, error) {
@@ -122,6 +120,8 @@ func (r *EntryRepo) TrialBalance(ctx context.Context) ([]domain.TrialBalanceLine
 	return out, nil
 }
 
+// ListByAccount returns an account's entries newest first, each with its
+// transaction's header. f.Before == 0 means start from the newest.
 func (r *EntryRepo) ListByAccount(ctx context.Context, accountID uuid.UUID, f domain.HistoryFilter) ([]domain.AccountEntry, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT e.seq, e.amount, e.direction, e.created_at, t.posted_at, t.effective_at,
