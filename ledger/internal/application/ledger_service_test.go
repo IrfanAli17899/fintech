@@ -1982,6 +1982,67 @@ func TestDatabaseRefusesAnUnbalancedTransaction(t *testing.T) {
 	// leave the shared database drifted for later tests.
 }
 
+func TestDescriptionAndMetadata(t *testing.T) {
+	f := setup(t)
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+
+	x := transfer(cash, ali, 500, uuid.NewString())
+	x.Description = "Pharmacy bill #1042"
+	x.Metadata = map[string]string{"clinic": "north", "bill_id": "1042"}
+	posted := f.post(t, x)
+
+	got, err := f.svc.GetTransaction(f.ctx, posted.ID)
+	must(t, err)
+	if got.Description != "Pharmacy bill #1042" || got.Metadata["clinic"] != "north" || got.Metadata["bill_id"] != "1042" {
+		t.Fatalf("not kept: %q %v", got.Description, got.Metadata)
+	}
+	h, err := f.svc.History(f.ctx, ali, 0, 1)
+	must(t, err)
+	if h.Entries[0].Description != "Pharmacy bill #1042" {
+		t.Fatalf("statement line: %+v", h.Entries[0])
+	}
+
+	// the database keeps them as written
+	_, err = connectTestDB(t).ExecContext(f.ctx, `UPDATE ledger.transactions SET description = 'edited' WHERE id = $1`, posted.ID)
+	if err == nil {
+		t.Fatal("a description must not be editable after posting")
+	}
+
+	long := transfer(cash, ali, 1, uuid.NewString())
+	long.Description = strings.Repeat("x", domain.MaxDescription+1)
+	if _, _, err := f.svc.Post(f.ctx, long); !errdefs.Is(err, domain.CodeDescriptionTooLong) {
+		t.Fatalf("want DESCRIPTION_TOO_LONG, got %v", err)
+	}
+	tags := transfer(cash, ali, 1, uuid.NewString())
+	tags.Metadata = map[string]string{"": "empty key"}
+	if _, _, err := f.svc.Post(f.ctx, tags); !errdefs.Is(err, domain.CodeInvalidMetadata) {
+		t.Fatalf("want INVALID_METADATA, got %v", err)
+	}
+}
+
+func TestKeyReusedWithADifferentRequestIsRefused(t *testing.T) {
+	f := setup(t)
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	key := uuid.NewString()
+	f.post(t, transfer(cash, ali, 100, key))
+
+	again := transfer(cash, ali, 100, key)
+	again.Description = "now with a description"
+	if _, _, err := f.svc.Post(f.ctx, again); !errdefs.Is(err, domain.CodeIdempotencyKeyReused) {
+		t.Fatalf("different description: want IDEMPOTENCY_KEY_REUSED, got %v", err)
+	}
+	other := transfer(cash, ali, 100, key)
+	other.Rail = "card" // same money, different rail: a different request
+	if _, _, err := f.svc.Post(f.ctx, other); !errdefs.Is(err, domain.CodeIdempotencyKeyReused) {
+		t.Fatalf("different rail: want IDEMPOTENCY_KEY_REUSED, got %v", err)
+	}
+	if _, replayed, err := f.svc.Post(f.ctx, transfer(cash, ali, 100, key)); err != nil || !replayed {
+		t.Fatalf("the same request must still replay: replayed=%v err=%v", replayed, err)
+	}
+}
+
 // ---- story 11b: kind is product-owned ----
 
 func TestPost_KindIsProductOwned(t *testing.T) {

@@ -125,7 +125,7 @@ func (r *EntryRepo) TrialBalance(ctx context.Context) ([]domain.TrialBalanceLine
 func (r *EntryRepo) ListByAccount(ctx context.Context, accountID uuid.UUID, beforeSeq int64, limit int) ([]domain.AccountEntry, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT e.seq, e.amount, e.direction, e.created_at, t.posted_at,
-		       t.id, t.kind, t.status, t.rail, t.parent_id
+		       t.id, t.kind, t.description, t.status, t.rail, t.parent_id
 		FROM ledger.entries e
 		JOIN ledger.transactions t ON t.id = e.transaction_id
 		WHERE e.account_id = $1 AND ($2 = 0 OR e.seq < $2)
@@ -139,7 +139,7 @@ func (r *EntryRepo) ListByAccount(ctx context.Context, accountID uuid.UUID, befo
 	out := make([]domain.AccountEntry, 0, limit)
 	for rows.Next() {
 		var a domain.AccountEntry
-		if err := rows.Scan(&a.Seq, &a.Amount, &a.Direction, &a.CreatedAt, &a.PostedAt, &a.TransactionID, &a.Kind, &a.Status, &a.Rail, &a.ParentID); err != nil {
+		if err := rows.Scan(&a.Seq, &a.Amount, &a.Direction, &a.CreatedAt, &a.PostedAt, &a.TransactionID, &a.Kind, &a.Description, &a.Status, &a.Rail, &a.ParentID); err != nil {
 			return nil, errdefs.Internalf(err, "scan account entry")
 		}
 		out = append(out, a)

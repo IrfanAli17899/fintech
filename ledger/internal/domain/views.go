@@ -48,6 +48,7 @@ type AccountEntry struct {
 	PostedAt      *time.Time // when its transaction posted; nil while pending or voided
 	TransactionID uuid.UUID
 	Kind          TransactionKind
+	Description   string
 	Status        TransactionStatus
 	Rail          string
 	ParentID      *uuid.UUID

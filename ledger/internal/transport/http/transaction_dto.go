@@ -16,12 +16,14 @@ type entryRequest struct {
 }
 
 type createTransactionRequest struct {
-	Kind           string         `json:"kind"`
-	Status         string         `json:"status,omitempty"`
-	Rail           string         `json:"rail,omitempty"`
-	ExpiresAt      *time.Time     `json:"expires_at,omitempty"`
-	IdempotencyKey string         `json:"idempotency_key"`
-	Entries        []entryRequest `json:"entries"`
+	Kind           string            `json:"kind"`
+	Status         string            `json:"status,omitempty"`
+	Rail           string            `json:"rail,omitempty"`
+	ExpiresAt      *time.Time        `json:"expires_at,omitempty"`
+	IdempotencyKey string            `json:"idempotency_key"`
+	Entries        []entryRequest    `json:"entries"`
+	Description    string            `json:"description,omitempty"`
+	Metadata       map[string]string `json:"metadata,omitempty"`
 }
 
 func (r createTransactionRequest) toCommand() api.PostTransaction {
@@ -36,6 +38,8 @@ func (r createTransactionRequest) toCommand() api.PostTransaction {
 		Rail:           r.Rail,
 		ExpiresAt:      r.ExpiresAt,
 		Entries:        entries,
+		Description:    r.Description,
+		Metadata:       r.Metadata,
 	}
 }
 
@@ -87,19 +91,21 @@ type summaryResponse struct {
 }
 
 type transactionResponse struct {
-	ID           uuid.UUID       `json:"id"`
-	Kind         string          `json:"kind"`
-	Relation     string          `json:"relation,omitempty"`
-	ParentID     *uuid.UUID      `json:"parent_id,omitempty"`
-	Status       string          `json:"status"`
-	StatusReason string          `json:"status_reason,omitempty"`
-	Rail         string          `json:"rail"`
-	RailRef      string          `json:"rail_ref,omitempty"`
-	ExpiresAt    *time.Time      `json:"expires_at,omitempty"`
-	CreatedAt    time.Time       `json:"created_at"`
-	PostedAt     *time.Time      `json:"posted_at,omitempty"`
-	Entries      []entryResponse `json:"entries"`
-	Summary      summaryResponse `json:"summary"`
+	ID           uuid.UUID         `json:"id"`
+	Kind         string            `json:"kind"`
+	Relation     string            `json:"relation,omitempty"`
+	ParentID     *uuid.UUID        `json:"parent_id,omitempty"`
+	Status       string            `json:"status"`
+	StatusReason string            `json:"status_reason,omitempty"`
+	Rail         string            `json:"rail"`
+	RailRef      string            `json:"rail_ref,omitempty"`
+	ExpiresAt    *time.Time        `json:"expires_at,omitempty"`
+	CreatedAt    time.Time         `json:"created_at"`
+	PostedAt     *time.Time        `json:"posted_at,omitempty"`
+	Description  string            `json:"description,omitempty"`
+	Metadata     map[string]string `json:"metadata,omitempty"`
+	Entries      []entryResponse   `json:"entries"`
+	Summary      summaryResponse   `json:"summary"`
 }
 
 func toTransactionResponse(t api.Transaction) transactionResponse {
@@ -111,6 +117,7 @@ func toTransactionResponse(t api.Transaction) transactionResponse {
 		ID: t.ID, Kind: t.Kind, Relation: t.Relation, ParentID: t.ParentID,
 		Status: t.Status, StatusReason: t.StatusReason, Rail: t.Rail, RailRef: t.RailRef,
 		ExpiresAt: t.ExpiresAt, CreatedAt: t.CreatedAt, PostedAt: t.PostedAt, Entries: entries,
+		Description: t.Description, Metadata: t.Metadata,
 		Summary: summaryResponse{
 			Total: t.Summary.Total, Captured: t.Summary.Captured, Reversed: t.Summary.Reversed,
 			Remaining: t.Summary.Remaining, Settlement: t.Summary.Settlement,

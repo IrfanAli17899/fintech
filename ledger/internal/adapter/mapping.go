@@ -27,6 +27,7 @@ func transaction(t *domain.Transaction) api.Transaction {
 		ID: t.ID, Kind: string(t.Kind), ParentID: t.ParentID, Status: string(t.Status),
 		Rail: t.Rail, RailRef: t.RailRef, ExpiresAt: t.ExpiresAt,
 		CreatedAt: t.CreatedAt, PostedAt: t.PostedAt,
+		Description: t.Description, Metadata: t.Metadata,
 		Entries: make([]api.Entry, len(t.Entries)),
 		Summary: api.Summary{
 			Total: t.Summary.Total, Captured: t.Summary.Captured, Reversed: t.Summary.Reversed,

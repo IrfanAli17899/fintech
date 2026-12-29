@@ -61,6 +61,11 @@ type PostTransaction struct {
 	Rail           string // "" = internal
 	ExpiresAt      *time.Time
 	Entries        []EntryInput
+	// Description (up to 500 characters) and Metadata (up to 20 string tags)
+	// are kept for display and reporting; the ledger never reads them. Both
+	// are part of the request, so reusing a key with different ones is refused.
+	Description string
+	Metadata    map[string]string
 }
 
 type Reverse struct {
@@ -105,6 +110,8 @@ type Transaction struct {
 	ExpiresAt    *time.Time
 	CreatedAt    time.Time
 	PostedAt     *time.Time
+	Description  string
+	Metadata     map[string]string
 	Entries      []Entry
 	Summary      Summary
 }
@@ -148,6 +155,7 @@ type AccountEntry struct {
 	PostedAt      *time.Time
 	TransactionID uuid.UUID
 	Kind          string
+	Description   string
 	Status        string
 	Rail          string
 	ParentID      *uuid.UUID

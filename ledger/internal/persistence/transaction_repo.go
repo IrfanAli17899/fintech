@@ -3,6 +3,7 @@ package persistence
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -22,23 +23,48 @@ func NewTransactionRepo(db database.DBTX) *TransactionRepo {
 
 func (r *TransactionRepo) WithTx(tx *sql.Tx) *TransactionRepo { return &TransactionRepo{db: tx} }
 
-const transactionColumns = `id, kind, relation, status, status_reason, parent_id, rail, rail_ref, expires_at, created_at, posted_at`
+const transactionColumns = `id, kind, relation, status, status_reason, parent_id, rail, rail_ref, expires_at, created_at, posted_at, description, metadata`
 
 func scanTransaction(row interface{ Scan(...any) error }, t *domain.Transaction) error {
-	return row.Scan(&t.ID, &t.Kind, &t.Relation, &t.Status, &t.StatusReason, &t.ParentID, &t.Rail, &t.RailRef, &t.ExpiresAt, &t.CreatedAt, &t.PostedAt)
+	var meta []byte
+	if err := row.Scan(&t.ID, &t.Kind, &t.Relation, &t.Status, &t.StatusReason, &t.ParentID, &t.Rail, &t.RailRef, &t.ExpiresAt, &t.CreatedAt, &t.PostedAt, &t.Description, &meta); err != nil {
+		return err
+	}
+	return decodeMetadata(meta, &t.Metadata)
+}
+
+func decodeMetadata(b []byte, m *map[string]string) error {
+	*m = nil
+	if len(b) == 0 || string(b) == "{}" {
+		return nil
+	}
+	return json.Unmarshal(b, m)
+}
+
+func encodeMetadata(m map[string]string) ([]byte, error) {
+	if len(m) == 0 {
+		return []byte("{}"), nil
+	}
+	return json.Marshal(m)
 }
 
 func (r *TransactionRepo) Create(ctx context.Context, t domain.Transaction) (*domain.Transaction, error) {
 	if t.ID == uuid.Nil {
 		t.ID = uuid.Must(uuid.NewV7())
 	}
-	err := r.db.QueryRowContext(ctx,
-		`INSERT INTO ledger.transactions (id, kind, relation, status, parent_id, rail, rail_ref, expires_at, posted_at)
+	meta, err := encodeMetadata(t.Metadata)
+	if err != nil {
+		return nil, errdefs.Internalf(err, "encode metadata")
+	}
+	err = r.db.QueryRowContext(ctx,
+		`INSERT INTO ledger.transactions (id, kind, relation, status, parent_id, rail, rail_ref, expires_at, posted_at, description, metadata)
 		VALUES ($1, $2, $3, $4, $5, $6, $7,
 			COALESCE($8, CASE WHEN $9::bigint > 0 THEN now() + $9::bigint * interval '1 microsecond' END),
-			CASE WHEN $4::ledger.transaction_status = 'posted' THEN now() END)
+			CASE WHEN $4::ledger.transaction_status = 'posted' THEN now() END,
+			$10, $11)
 		RETURNING created_at, posted_at, expires_at`,
 		t.ID, t.Kind, t.Relation, t.Status, t.ParentID, t.Rail, t.RailRef, t.ExpiresAt, t.ExpiresAfter.Microseconds(),
+		t.Description, meta,
 	).Scan(&t.CreatedAt, &t.PostedAt, &t.ExpiresAt)
 	if err != nil {
 		return nil, errdefs.Internalf(err, "create transaction")

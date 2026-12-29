@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -66,6 +67,11 @@ type Transaction struct {
 	PostedAt     *time.Time
 	Entries      []Entry
 	Summary      TransactionSummary
+
+	// Description and Metadata are the caller's, for display and reporting;
+	// the ledger never reads them.
+	Description string
+	Metadata    map[string]string
 
 	Rail    string // empty = internal
 	RailRef string // provider reference set by the rail
@@ -150,6 +156,11 @@ func (t Transaction) Validate() error {
 		return ErrInvalidRelation(*t.Relation)
 	case t.Relation != nil && t.ParentID == nil:
 		return ErrRelationWithoutParent(*t.Relation)
+	case len(t.Description) > MaxDescription:
+		return ErrDescriptionTooLong(len(t.Description))
+	}
+	if err := validMetadata(t.Metadata); err != nil {
+		return err
 	}
 
 	var debits, credits int64
@@ -190,13 +201,43 @@ func (t Transaction) Validate() error {
 	return nil
 }
 
+// Hash identifies the request for idempotency: everything the caller chose,
+// so a key reused with a different request is refused, not replayed.
 func (t Transaction) Hash() string {
 	legs := make([]string, len(t.Entries))
 	for i, e := range t.Entries {
 		legs[i] = fmt.Sprintf("%s|%s|%d", e.AccountID, e.Direction, e.Amount)
 	}
 	sort.Strings(legs)
-	return HashOf(append([]string{string(t.Kind)}, legs...)...)
+	tags := make([]string, 0, len(t.Metadata))
+	for k, v := range t.Metadata {
+		tags = append(tags, k+"="+v)
+	}
+	sort.Strings(tags)
+	parts := []string{string(t.Kind), string(t.Status), t.Rail, t.Description, strings.Join(tags, "\x1e")}
+	return HashOf(append(parts, legs...)...)
+}
+
+const (
+	MaxDescription   = 500
+	MaxMetadataKeys  = 20
+	MaxMetadataKey   = 64
+	MaxMetadataValue = 500
+)
+
+func validMetadata(m map[string]string) error {
+	if len(m) > MaxMetadataKeys {
+		return ErrInvalidMetadata(fmt.Sprintf("at most %d keys, got %d", MaxMetadataKeys, len(m)))
+	}
+	for k, v := range m {
+		switch {
+		case k == "" || len(k) > MaxMetadataKey:
+			return ErrInvalidMetadata(fmt.Sprintf("keys are 1 to %d characters, got %q", MaxMetadataKey, k))
+		case len(v) > MaxMetadataValue:
+			return ErrInvalidMetadata(fmt.Sprintf("value of %q is over %d characters", k, MaxMetadataValue))
+		}
+	}
+	return nil
 }
 
 // Total is the value moved by the transaction: the sum of its debits

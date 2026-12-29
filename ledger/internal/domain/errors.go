@@ -40,6 +40,8 @@ var (
 	CodeRelationWithoutParent    = codes.RelationWithoutParent
 	CodeRailCannotCancel         = codes.RailCannotCancel
 	CodeHoldAlreadySettling      = codes.HoldAlreadySettling
+	CodeDescriptionTooLong       = codes.DescriptionTooLong
+	CodeInvalidMetadata          = codes.InvalidMetadata
 
 	// idempotency
 	CodeIdempotencyKeyExists   = "IDEMPOTENCY_KEY_EXISTS"    // internal: never reaches a caller
@@ -169,6 +171,14 @@ func ErrRailManagedHold(id uuid.UUID, rail string) *errdefs.Error {
 func ErrRailCannotCancel(id uuid.UUID, rail string) *errdefs.Error {
 	return errdefs.Validationf(CodeRailCannotCancel,
 		"transaction %s is pending on %s, which does not support cancellation; it will settle or bounce", id, rail)
+}
+
+func ErrDescriptionTooLong(n int) *errdefs.Error {
+	return errdefs.Validationf(CodeDescriptionTooLong, "description is %d characters, at most %d", n, MaxDescription)
+}
+
+func ErrInvalidMetadata(why string) *errdefs.Error {
+	return errdefs.Validationf(CodeInvalidMetadata, "metadata: %s", why)
 }
 
 func ErrHoldAlreadySettling(id uuid.UUID, rail string) *errdefs.Error {

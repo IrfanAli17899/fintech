@@ -66,7 +66,7 @@ func (l *Ledger) History(ctx context.Context, accountID uuid.UUID, p api.Page) (
 		out.Entries[i] = api.AccountEntry{
 			Seq: e.Seq, Amount: e.Amount, Direction: string(e.Direction),
 			CreatedAt: e.CreatedAt, PostedAt: e.PostedAt, TransactionID: e.TransactionID,
-			Kind: string(e.Kind), Status: string(e.Status), Rail: e.Rail, ParentID: e.ParentID,
+			Kind: string(e.Kind), Description: e.Description, Status: string(e.Status), Rail: e.Rail, ParentID: e.ParentID,
 		}
 	}
 	return out, nil
@@ -84,6 +84,8 @@ func (l *Ledger) Post(ctx context.Context, cmd api.PostTransaction) (api.Result,
 		Rail:           cmd.Rail,
 		ExpiresAt:      cmd.ExpiresAt,
 		Entries:        entries,
+		Description:    cmd.Description,
+		Metadata:       cmd.Metadata,
 	}))
 }
 

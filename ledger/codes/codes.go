@@ -36,5 +36,7 @@ const (
 	RelationWithoutParent    = "RELATION_WITHOUT_PARENT"
 	RailCannotCancel         = "RAIL_CANNOT_CANCEL"
 	HoldAlreadySettling      = "HOLD_ALREADY_SETTLING"
+	DescriptionTooLong       = "DESCRIPTION_TOO_LONG"
+	InvalidMetadata          = "INVALID_METADATA"
 	IdempotencyKeyReused     = "IDEMPOTENCY_KEY_REUSED"
 )

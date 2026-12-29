@@ -31,6 +31,8 @@ CREATE TABLE ledger.transactions (
   rail_ref      TEXT NOT NULL DEFAULT '',  -- the rail's reference for this transfer
   status_reason TEXT,                      -- why it is in its status: expired, bounced: ...
   relation      ledger.transaction_relation,
+  description   TEXT NOT NULL DEFAULT '',   -- the caller's words, for display
+  metadata      JSONB NOT NULL DEFAULT '{}', -- the caller's string tags, for display
   CONSTRAINT transactions_relation_check CHECK (relation IS NULL OR parent_id IS NOT NULL),
   CONSTRAINT transactions_child_has_relation CHECK (parent_id IS NULL OR relation IS NOT NULL)
 );
@@ -118,6 +120,8 @@ BEGIN
      OR NEW.relation  IS DISTINCT FROM OLD.relation
      OR NEW.rail      IS DISTINCT FROM OLD.rail
      OR NEW.rail_ref  IS DISTINCT FROM OLD.rail_ref
+     OR NEW.description IS DISTINCT FROM OLD.description
+     OR NEW.metadata  IS DISTINCT FROM OLD.metadata
      OR NEW.created_at <> OLD.created_at THEN
     RAISE EXCEPTION 'only status, posted_at and status_reason may change on transactions'
       USING ERRCODE = 'restrict_violation';
