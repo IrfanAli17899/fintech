@@ -41,6 +41,7 @@ CREATE INDEX transactions_parent_id_idx ON ledger.transactions(parent_id) WHERE 
 CREATE INDEX transactions_parent_relation_idx
   ON ledger.transactions(parent_id, relation) WHERE parent_id IS NOT NULL;
 CREATE INDEX transactions_pending_expiry_idx ON ledger.transactions(expires_at) WHERE status = 'pending';
+CREATE INDEX transactions_effective_at_idx ON ledger.transactions(effective_at);
 
 CREATE TABLE ledger.entries (
   id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -51,7 +52,7 @@ CREATE TABLE ledger.entries (
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
   seq            BIGSERIAL                             -- stable cursor for statements
 );
-CREATE INDEX entries_account_id_idx ON ledger.entries(account_id);
+CREATE INDEX entries_account_seq_idx ON ledger.entries(account_id, seq DESC); -- statements
 CREATE INDEX entries_transaction_id_idx ON ledger.entries(transaction_id);
 CREATE UNIQUE INDEX entries_seq_idx ON ledger.entries(seq);
 
@@ -62,7 +63,9 @@ CREATE TABLE ledger.balances (
   credits         BIGINT NOT NULL DEFAULT 0,
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   pending_debits  BIGINT NOT NULL DEFAULT 0,
-  pending_credits BIGINT NOT NULL DEFAULT 0
+  pending_credits BIGINT NOT NULL DEFAULT 0,
+  -- sums of positive amounts: below zero means a release or reversal went wrong
+  CONSTRAINT balances_non_negative CHECK (debits >= 0 AND credits >= 0 AND pending_debits >= 0 AND pending_credits >= 0)
 );
 
 -- scope 'api' is callers' keys, 'system' the ledger's own (settle:, expire:,
@@ -111,7 +114,8 @@ JOIN ledger.entries e ON e.transaction_id = t.id
 GROUP BY t.id;
 
 -- History is append-only: entries never change, transactions are never
--- deleted, and only status, posted_at and status_reason may change on one.
+-- deleted or truncated, and a transaction changes once at most: from pending
+-- to posted (setting posted_at) or to voided (setting status_reason).
 CREATE FUNCTION ledger.reject_mutation() RETURNS trigger AS $$
 BEGIN
   RAISE EXCEPTION 'ledger tables are append-only: % on % not allowed', TG_OP, TG_TABLE_NAME
@@ -127,6 +131,15 @@ CREATE TRIGGER transactions_no_delete
   BEFORE DELETE ON ledger.transactions
   FOR EACH ROW EXECUTE FUNCTION ledger.reject_mutation();
 
+-- TRUNCATE skips row triggers, so it is refused separately
+CREATE TRIGGER entries_no_truncate
+  BEFORE TRUNCATE ON ledger.entries
+  FOR EACH STATEMENT EXECUTE FUNCTION ledger.reject_mutation();
+
+CREATE TRIGGER transactions_no_truncate
+  BEFORE TRUNCATE ON ledger.transactions
+  FOR EACH STATEMENT EXECUTE FUNCTION ledger.reject_mutation();
+
 CREATE FUNCTION ledger.transactions_restrict_update() RETURNS trigger AS $$
 BEGIN
   IF NEW.id <> OLD.id
@@ -138,8 +151,19 @@ BEGIN
      OR NEW.description IS DISTINCT FROM OLD.description
      OR NEW.metadata  IS DISTINCT FROM OLD.metadata
      OR NEW.effective_at <> OLD.effective_at
+     OR NEW.expires_at IS DISTINCT FROM OLD.expires_at
      OR NEW.created_at <> OLD.created_at THEN
     RAISE EXCEPTION 'only status, posted_at and status_reason may change on transactions'
+      USING ERRCODE = 'restrict_violation';
+  END IF;
+  IF NOT (
+       (OLD.status = 'pending' AND NEW.status = 'posted'
+          AND OLD.posted_at IS NULL AND NEW.posted_at IS NOT NULL
+          AND NEW.status_reason IS NOT DISTINCT FROM OLD.status_reason)
+    OR (OLD.status = 'pending' AND NEW.status = 'voided'
+          AND NEW.posted_at IS NULL)
+  ) THEN
+    RAISE EXCEPTION 'transaction % may not go from % to %', OLD.id, OLD.status, NEW.status
       USING ERRCODE = 'restrict_violation';
   END IF;
   RETURN NEW;
@@ -150,7 +174,8 @@ CREATE TRIGGER transactions_immutable
   BEFORE UPDATE ON ledger.transactions
   FOR EACH ROW EXECUTE FUNCTION ledger.transactions_restrict_update();
 
--- Every transaction balances: at least two entries, debits equal to credits.
+-- Every transaction balances: at least two entries, debits equal to credits,
+-- all in one currency.
 -- The application validates this first; these triggers are the backstop
 -- against a manual insert or a bug. They are deferred to COMMIT, when all of a
 -- transaction's entries are written, and fire on both tables so a transaction
@@ -160,14 +185,21 @@ DECLARE
   n int;
   debits bigint;
   credits bigint;
+  currencies int;
 BEGIN
   SELECT count(*),
-         COALESCE(SUM(amount) FILTER (WHERE direction = 'debit'), 0),
-         COALESCE(SUM(amount) FILTER (WHERE direction = 'credit'), 0)
-    INTO n, debits, credits
-    FROM ledger.entries WHERE transaction_id = txn;
+         COALESCE(SUM(e.amount) FILTER (WHERE e.direction = 'debit'), 0),
+         COALESCE(SUM(e.amount) FILTER (WHERE e.direction = 'credit'), 0),
+         count(DISTINCT a.currency)
+    INTO n, debits, credits, currencies
+    FROM ledger.entries e JOIN ledger.accounts a ON a.id = e.account_id
+    WHERE e.transaction_id = txn;
   IF n < 2 OR debits <> credits THEN
     RAISE EXCEPTION 'transaction % does not balance: % entries, debits %, credits %', txn, n, debits, credits
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF currencies > 1 THEN
+    RAISE EXCEPTION 'transaction % mixes % currencies', txn, currencies
       USING ERRCODE = 'check_violation';
   END IF;
 END;
@@ -187,6 +219,8 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- per row, so a transaction is checked once per entry: quadratic, but bounded
+-- by the application's 100-entry cap, and it keeps the trigger deferrable
 CREATE CONSTRAINT TRIGGER entries_balanced
   AFTER INSERT ON ledger.entries DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION ledger.entries_balanced();
@@ -195,5 +229,11 @@ CREATE CONSTRAINT TRIGGER transactions_balanced
   AFTER INSERT ON ledger.transactions DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION ledger.transactions_balanced();
 
-REVOKE UPDATE, DELETE ON ledger.entries FROM fintech;
-REVOKE DELETE ON ledger.transactions FROM fintech;
+-- belt and braces under the triggers, for whichever role runs migrations
+-- (and so owns the tables). A superuser ignores both, which is why the
+-- server refuses to run as one in prod.
+DO $$
+BEGIN
+  EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON ledger.entries FROM %I', current_user);
+  EXECUTE format('REVOKE DELETE, TRUNCATE ON ledger.transactions FROM %I', current_user);
+END $$;

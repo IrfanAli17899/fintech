@@ -63,3 +63,11 @@ func IsRestrictViolation(err error) bool {
 	var pqErr *pgconn.PgError
 	return errors.As(err, &pqErr) && pqErr.Code == "23001"
 }
+
+// IsSuperuser reports whether the connected role is a Postgres superuser,
+// which bypasses every grant and can switch triggers off.
+func (d *DB) IsSuperuser(ctx context.Context) (bool, error) {
+	var super bool
+	err := d.QueryRowContext(ctx, `SELECT rolsuper FROM pg_roles WHERE rolname = current_user`).Scan(&super)
+	return super, err
+}

@@ -11,7 +11,7 @@ CREATE TABLE rails.attempts (
   ref            TEXT PRIMARY KEY,
   rail           TEXT NOT NULL,
   transaction_id UUID NOT NULL,                 -- correlation only; no FK into ledger
-  amount         BIGINT NOT NULL,
+  amount         BIGINT NOT NULL CHECK (amount > 0),
   currency       CHAR(3) NOT NULL,
   state          rails.attempt_state NOT NULL DEFAULT 'initiated',
   settle_after   TIMESTAMPTZ NOT NULL,
@@ -40,9 +40,16 @@ CREATE TABLE rails.outcomes (
   last_error      TEXT,
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (ref, kind, key)
+  PRIMARY KEY (ref, kind, key),
+  -- refunds are keyed, settle and cancel are not
+  CONSTRAINT outcomes_key_matches_kind CHECK ((kind = 'refund') = (key <> '')),
+  -- the ledger can only apply a decision
+  CONSTRAINT outcomes_applied_once_decided CHECK (state <> 'initiated' OR applied_at IS NULL)
 );
 CREATE INDEX outcomes_unapplied_idx ON rails.outcomes(updated_at)
   WHERE state <> 'initiated' AND applied_at IS NULL;
 CREATE INDEX outcomes_settle_due_idx ON rails.outcomes(ref)
   WHERE kind = 'settle' AND state = 'initiated';
+-- what ClaimDue scans: work not yet applied, by retry time
+CREATE INDEX outcomes_claim_idx ON rails.outcomes(next_attempt_at, updated_at)
+  WHERE applied_at IS NULL;

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"os"
@@ -63,6 +64,13 @@ func main() {
 	defer db.Close()
 	db.SetMaxOpenConns(cfg.DBMaxOpen)
 	db.SetMaxIdleConns(cfg.DBMaxOpen)
+	// the append-only guarantees are triggers and grants; a superuser can
+	// switch off the one and ignores the other
+	if super, err := db.IsSuperuser(ctx); err != nil {
+		fatal("database", err)
+	} else if super && cfg.Env == config.Prod {
+		fatal("database", errors.New("refusing to run as a Postgres superuser in prod; use a role that owns the schemas"))
+	}
 
 	// the modules of this deployment, in dependency order
 	railsMod := rails.New(db)

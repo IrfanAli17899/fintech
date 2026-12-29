@@ -3,6 +3,7 @@ package application_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"strings"
@@ -2119,6 +2120,74 @@ func TestDatabaseRefusesAnUnbalancedTransaction(t *testing.T) {
 	// a balanced one commits: every application post in this suite proves it.
 	// Not repeated here with raw SQL, which would bypass the balance cache and
 	// leave the shared database drifted for later tests.
+}
+
+func TestDatabaseBackstops(t *testing.T) {
+	f := setup(t)
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	shop := f.account(t, domain.AccountLiability)
+	usd, err := f.svc.CreateAccount(f.ctx, domain.Account{
+		OwnerType: domain.OwnerSystem, OwnerID: uuid.NewString(), Currency: "USD", Type: domain.AccountAsset,
+	})
+	must(t, err)
+	posted := f.post(t, transfer(cash, ali, 1000, uuid.NewString()))
+	h := f.post(t, hold(ali, shop, 100, uuid.NewString()))
+
+	refused := func(name, want string, stmts ...string) {
+		t.Helper()
+		tx, err := f.db.BeginTx(f.ctx, nil)
+		must(t, err)
+		defer tx.Rollback()
+		for _, s := range stmts {
+			if _, err = tx.ExecContext(f.ctx, s); err != nil {
+				break
+			}
+		}
+		if err == nil {
+			err = tx.Commit()
+		}
+		// as a non-superuser the grants refuse first; as a superuser, the triggers
+		if err == nil || !strings.Contains(err.Error(), want) && !strings.Contains(err.Error(), "permission denied") {
+			t.Errorf("%s: want an error containing %q, got %v", name, want, err)
+		}
+	}
+	mixed := uuid.New()
+	refused("mixed currencies", "mixes 2 currencies",
+		fmt.Sprintf(`INSERT INTO ledger.transactions (id, kind) VALUES ('%s', 'manual')`, mixed),
+		fmt.Sprintf(`INSERT INTO ledger.entries (transaction_id, account_id, amount, direction) VALUES ('%s', '%s', 5, 'debit'), ('%s', '%s', 5, 'credit')`, mixed, usd.ID, mixed, ali))
+	refused("posted back to pending", "may not go from posted to pending",
+		fmt.Sprintf(`UPDATE ledger.transactions SET status = 'pending' WHERE id = '%s'`, posted.ID))
+	refused("reason on a posted transaction", "may not go from posted to posted",
+		fmt.Sprintf(`UPDATE ledger.transactions SET status_reason = 'x' WHERE id = '%s'`, posted.ID))
+	refused("moving an expiry", "only status, posted_at and status_reason",
+		fmt.Sprintf(`UPDATE ledger.transactions SET expires_at = now() WHERE id = '%s'`, h.ID))
+	refused("voided with a posted_at", "may not go from pending to voided",
+		fmt.Sprintf(`UPDATE ledger.transactions SET status = 'voided', posted_at = now() WHERE id = '%s'`, h.ID))
+	refused("truncating entries", "append-only", `TRUNCATE ledger.entries CASCADE`)
+	refused("truncating transactions", "append-only", `TRUNCATE ledger.transactions CASCADE`)
+	refused("a negative balance", "balances_non_negative",
+		fmt.Sprintf(`UPDATE ledger.balances SET pending_debits = -1 WHERE account_id = '%s'`, ali))
+	refused("an unkeyed refund at the rail", "outcomes_key_matches_kind",
+		`INSERT INTO rails.attempts (ref, rail, transaction_id, amount, currency, settle_after) VALUES ('probe', 'card', gen_random_uuid(), 1, 'PKR', now())`,
+		`INSERT INTO rails.outcomes (ref, kind, amount) VALUES ('probe', 'refund', 1)`)
+	refused("a zero rail attempt", "attempts_amount_check",
+		`INSERT INTO rails.attempts (ref, rail, transaction_id, amount, currency, settle_after) VALUES ('probe0', 'card', gen_random_uuid(), 0, 'PKR', now())`)
+	f.verifyClean(t)
+}
+
+func TestRebuildKeepsAccountsWithNoEntries(t *testing.T) {
+	f := setup(t)
+	cash := f.account(t, domain.AccountAsset)
+	empty := f.account(t, domain.AccountLiability)
+	must(t, f.svc.RebuildBalances(f.ctx))
+	var rows int
+	must(t, f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM ledger.balances WHERE account_id = $1`, empty).Scan(&rows))
+	if rows != 1 {
+		t.Fatalf("an account with no entries lost its balance row in a rebuild")
+	}
+	f.post(t, transfer(cash, empty, 10, uuid.NewString()))
+	f.verifyClean(t)
 }
 
 func TestDescriptionAndMetadata(t *testing.T) {

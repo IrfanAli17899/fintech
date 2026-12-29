@@ -90,8 +90,13 @@ func (r *BalanceRepo) RebuildAll(ctx context.Context) error {
 		return errdefs.Internalf(err, "truncate balances")
 	}
 
-	if _, err := r.db.ExecContext(ctx,
-		`INSERT INTO ledger.balances (account_id, `+sumColumns+`) `+liveBalancesCTE); err != nil {
+	// every account gets a row, entries or not: posting locks the row
+	if _, err := r.db.ExecContext(ctx, `
+		INSERT INTO ledger.balances (account_id, `+sumColumns+`)
+		SELECT a.id, COALESCE(l.debits, 0), COALESCE(l.credits, 0),
+			COALESCE(l.pending_debits, 0), COALESCE(l.pending_credits, 0)
+		FROM ledger.accounts a
+		LEFT JOIN (`+liveBalancesCTE+`) l ON l.account_id = a.id`); err != nil {
 		return errdefs.Internalf(err, "rebuild balances")
 	}
 	return nil
