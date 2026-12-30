@@ -2133,14 +2133,21 @@ func TestDatabaseBackstops(t *testing.T) {
 	refused("mixed currencies", "mixes 2 currencies",
 		fmt.Sprintf(`INSERT INTO ledger.transactions (id, kind) VALUES ('%s', 'manual')`, mixed),
 		fmt.Sprintf(`INSERT INTO ledger.entries (transaction_id, account_id, amount, direction) VALUES ('%s', '%s', 5, 'debit'), ('%s', '%s', 5, 'credit')`, mixed, usd.ID, mixed, ali))
-	refused("posted back to pending", "may not go from posted to pending",
-		fmt.Sprintf(`UPDATE ledger.transactions SET status = 'pending' WHERE id = '%s'`, posted.ID))
-	refused("reason on a posted transaction", "may not go from posted to posted",
-		fmt.Sprintf(`UPDATE ledger.transactions SET status_reason = 'x' WHERE id = '%s'`, posted.ID))
-	refused("moving an expiry", "only status, posted_at and status_reason",
+	refused("updating a transaction", "append-only",
+		fmt.Sprintf(`UPDATE ledger.transactions SET pending = true WHERE id = '%s'`, posted.ID))
+	refused("moving an expiry", "append-only",
 		fmt.Sprintf(`UPDATE ledger.transactions SET expires_at = now() WHERE id = '%s'`, h.ID))
-	refused("voided with a posted_at", "may not go from pending to voided",
-		fmt.Sprintf(`UPDATE ledger.transactions SET status = 'voided', posted_at = now() WHERE id = '%s'`, h.ID))
+	refused("closing a posted transaction", "is not pending",
+		fmt.Sprintf(`INSERT INTO ledger.transactions (kind, relation, parent_id) VALUES ('voids', 'voids', '%s')`, posted.ID))
+	refused("closing a hold twice", "transactions_one_close_idx",
+		fmt.Sprintf(`INSERT INTO ledger.transactions (kind, relation, parent_id) VALUES ('voids', 'voids', '%s')`, h.ID),
+		fmt.Sprintf(`INSERT INTO ledger.transactions (kind, relation, parent_id) VALUES ('settles', 'settles', '%s')`, h.ID))
+	closer := uuid.New()
+	refused("a close that moves money", "may not move money",
+		fmt.Sprintf(`INSERT INTO ledger.transactions (id, kind, relation, parent_id) VALUES ('%s', 'voids', 'voids', '%s')`, closer, h.ID),
+		fmt.Sprintf(`INSERT INTO ledger.entries (transaction_id, account_id, amount, direction) VALUES ('%s', '%s', 5, 'debit'), ('%s', '%s', 5, 'credit')`, closer, ali, closer, shop))
+	refused("a reason on a non-void", "transactions_reason_on_voids",
+		fmt.Sprintf(`INSERT INTO ledger.transactions (kind, relation, parent_id, reason) VALUES ('settles', 'settles', '%s', 'x')`, h.ID))
 	refused("truncating entries", "append-only", `TRUNCATE ledger.entries CASCADE`)
 	refused("truncating transactions", "append-only", `TRUNCATE ledger.transactions CASCADE`)
 	refused("a negative balance", "balances_non_negative",

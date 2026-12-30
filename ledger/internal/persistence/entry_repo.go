@@ -97,7 +97,7 @@ func (r *EntryRepo) TrialBalance(ctx context.Context) ([]domain.TrialBalanceLine
 			COALESCE(SUM(e.amount) FILTER (WHERE t.status = 'pending' AND e.direction = 'debit'), 0),
 			COALESCE(SUM(e.amount) FILTER (WHERE t.status = 'pending' AND e.direction = 'credit'), 0)
 		FROM ledger.entries e
-		JOIN ledger.transactions t ON t.id = e.transaction_id
+		JOIN ledger.transactions_current t ON t.id = e.transaction_id
 		JOIN ledger.accounts a ON a.id = e.account_id
 		GROUP BY a.currency, a.type
 		ORDER BY a.currency, a.type`)
@@ -127,7 +127,7 @@ func (r *EntryRepo) ListByAccount(ctx context.Context, accountID uuid.UUID, f do
 		SELECT e.seq, e.amount, e.direction, e.created_at, t.posted_at, t.effective_at,
 		       t.id, t.kind, t.description, t.status, t.rail, t.parent_id
 		FROM ledger.entries e
-		JOIN ledger.transactions t ON t.id = e.transaction_id
+		JOIN ledger.transactions_current t ON t.id = e.transaction_id
 		WHERE e.account_id = $1 AND ($2 = 0 OR e.seq < $2)
 		  AND ($4 = '' OR t.kind = $4)
 		  AND ($5::timestamptz IS NULL OR t.effective_at >= $5)

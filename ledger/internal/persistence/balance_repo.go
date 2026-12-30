@@ -88,8 +88,8 @@ const liveBalancesCTE = `
 			WHEN t.status = 'posted' AND p.status = 'pending' AND e.direction = 'credit' THEN -e.amount
 		END), 0) AS pending_credits
 	FROM ledger.entries e
-	JOIN ledger.transactions t ON t.id = e.transaction_id
-	LEFT JOIN ledger.transactions p ON p.id = t.parent_id
+	JOIN ledger.transactions_current t ON t.id = e.transaction_id
+	LEFT JOIN ledger.transactions_current p ON p.id = t.parent_id
 	WHERE t.status IN ('posted', 'pending')
 	GROUP BY e.account_id
 `

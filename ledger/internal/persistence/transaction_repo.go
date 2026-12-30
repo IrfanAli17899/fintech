@@ -59,17 +59,20 @@ func (r *TransactionRepo) Create(ctx context.Context, t domain.Transaction) (*do
 		return nil, errdefs.Internalf(err, "encode metadata")
 	}
 	err = r.db.QueryRowContext(ctx,
-		`INSERT INTO ledger.transactions (id, kind, relation, status, parent_id, rail, expires_at, posted_at, description, metadata, effective_at)
+		`INSERT INTO ledger.transactions (id, kind, relation, pending, parent_id, rail, expires_at, description, metadata, effective_at)
 		VALUES ($1, $2, $3, $4, $5, $6,
 			COALESCE($7, CASE WHEN $8::bigint > 0 THEN now() + $8::bigint * interval '1 microsecond' END),
-			CASE WHEN $4::ledger.transaction_status = 'posted' THEN now() END,
 			$9, $10, COALESCE($11, now()))
-		RETURNING created_at, posted_at, expires_at, effective_at`,
-		t.ID, t.Kind, t.Relation, t.Status, t.ParentID, t.Rail, t.ExpiresAt, t.ExpiresAfter.Microseconds(),
+		RETURNING created_at, expires_at, effective_at`,
+		t.ID, t.Kind, t.Relation, t.Status == domain.TransactionStatusPending, t.ParentID, t.Rail, t.ExpiresAt, t.ExpiresAfter.Microseconds(),
 		t.Description, meta, t.EffectiveAt,
-	).Scan(&t.CreatedAt, &t.PostedAt, &t.ExpiresAt, &t.EffectiveAt)
+	).Scan(&t.CreatedAt, &t.ExpiresAt, &t.EffectiveAt)
 	if err != nil {
 		return nil, errdefs.Internalf(err, "create transaction")
+	}
+	if t.Status == domain.TransactionStatusPosted {
+		at := t.CreatedAt
+		t.PostedAt = &at
 	}
 	return &t, nil
 }
@@ -84,12 +87,20 @@ func (r *TransactionRepo) LockByID(ctx context.Context, id uuid.UUID) (*domain.T
 }
 
 func (r *TransactionRepo) get(ctx context.Context, id uuid.UUID, lock bool) (*domain.Transaction, error) {
-	q := `SELECT ` + transactionColumns + ` FROM ledger.transactions WHERE id = $1`
 	if lock {
-		q += ` FOR UPDATE`
+		// every closer locks the row first, so the read below sees any close
+		// that committed before the lock was granted
+		var x int
+		err := r.db.QueryRowContext(ctx, `SELECT 1 FROM ledger.transactions WHERE id = $1 FOR UPDATE`, id).Scan(&x)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, domain.ErrTransactionNotFound(id)
+		}
+		if err != nil {
+			return nil, errdefs.Internalf(err, "lock transaction")
+		}
 	}
 	var t domain.Transaction
-	err := scanTransaction(r.db.QueryRowContext(ctx, q, id), &t)
+	err := scanTransaction(r.db.QueryRowContext(ctx, `SELECT `+transactionColumns+` FROM ledger.transactions_current WHERE id = $1`, id), &t)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, domain.ErrTransactionNotFound(id)
 	}
@@ -106,7 +117,7 @@ func (r *TransactionRepo) get(ctx context.Context, id uuid.UUID, lock bool) (*do
 func (r *TransactionRepo) ChildAmountsByAccount(ctx context.Context, parentID uuid.UUID, relation domain.TransactionRelation) (map[uuid.UUID]int64, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT e.account_id, SUM(e.amount)
-		FROM ledger.transactions t
+		FROM ledger.transactions_current t
 		JOIN ledger.entries e ON e.transaction_id = t.id
 		WHERE t.parent_id = $1 AND t.relation = $2
 		  AND t.status IN ('posted', 'pending')
@@ -131,29 +142,29 @@ func (r *TransactionRepo) ChildAmountsByAccount(ctx context.Context, parentID uu
 	return out, nil
 }
 
+// MarkVoided closes a pending transaction with a voids child.
 func (r *TransactionRepo) MarkVoided(ctx context.Context, id uuid.UUID, reason *string) error {
-	res, err := r.db.ExecContext(ctx,
-		`UPDATE ledger.transactions SET status = 'voided', status_reason = $2 WHERE id = $1 AND status = 'pending'`, id, reason)
-	if err != nil {
-		return errdefs.Internalf(err, "mark voided")
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return errdefs.Internalf(nil, "transaction %s not pending when voiding", id)
-	}
-	return nil
+	_, err := r.close(ctx, id, "voids", reason)
+	return err
 }
 
-// MarkPosted settles a pending transaction in place and returns posted_at.
+// MarkPosted closes a pending transaction with a settles child and returns
+// when it became posted.
 func (r *TransactionRepo) MarkPosted(ctx context.Context, id uuid.UUID) (time.Time, error) {
+	return r.close(ctx, id, "settles", nil)
+}
+
+func (r *TransactionRepo) close(ctx context.Context, id uuid.UUID, relation string, reason *string) (time.Time, error) {
 	var at time.Time
-	err := r.db.QueryRowContext(ctx,
-		`UPDATE ledger.transactions SET status = 'posted', posted_at = now()
-		 WHERE id = $1 AND status = 'pending' RETURNING posted_at`, id).Scan(&at)
+	err := r.db.QueryRowContext(ctx, `
+		INSERT INTO ledger.transactions (kind, relation, parent_id, rail, reason)
+		SELECT $2::text, $2::ledger.transaction_relation, id, rail, $3 FROM ledger.transactions WHERE id = $1
+		RETURNING created_at`, id, relation, reason).Scan(&at)
 	if errors.Is(err, sql.ErrNoRows) {
-		return at, errdefs.Internalf(nil, "transaction %s not pending when posting", id)
+		return at, domain.ErrTransactionNotFound(id)
 	}
 	if err != nil {
-		return at, errdefs.Internalf(err, "mark posted")
+		return at, errdefs.Internalf(err, "close transaction %s", id)
 	}
 	return at, nil
 }
@@ -165,7 +176,7 @@ func (r *TransactionRepo) States(ctx context.Context, ids []uuid.UUID) (map[uuid
 		SELECT t.id, t.status, s.captured, s.total,
 			(SELECT a.currency FROM ledger.entries e JOIN ledger.accounts a ON a.id = e.account_id
 			 WHERE e.transaction_id = t.id LIMIT 1)
-		FROM ledger.transactions t
+		FROM ledger.transactions_current t
 		JOIN ledger.transaction_summaries s ON s.id = t.id
 		WHERE t.id = ANY($1)`, ids)
 	if err != nil {
@@ -191,7 +202,7 @@ func (r *TransactionRepo) States(ctx context.Context, ids []uuid.UUID) (map[uuid
 // were created before the given time.
 func (r *TransactionRepo) PendingRailRefunds(ctx context.Context, before time.Time) ([]domain.Transaction, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT `+transactionColumns+` FROM ledger.transactions
+		SELECT `+transactionColumns+` FROM ledger.transactions_current
 		WHERE relation = 'reverses' AND status = 'pending'
 		  AND rail NOT IN ('', 'internal') AND created_at < $1`, before)
 	if err != nil {
@@ -232,7 +243,9 @@ func (r *TransactionRepo) NextExpiredHold(ctx context.Context, now time.Time) (u
 	var id uuid.UUID
 	err := r.db.QueryRowContext(ctx, `
 		SELECT id FROM ledger.transactions t
-		WHERE status = 'pending' AND expires_at <= $1 AND rail = 'internal'
+		WHERE pending AND expires_at <= $1 AND rail = 'internal'
+		  AND NOT EXISTS (SELECT 1 FROM ledger.transactions c
+		                  WHERE c.parent_id = t.id AND c.relation IN ('settles', 'voids'))
 		  AND NOT EXISTS (SELECT 1 FROM ledger.hold_expiry_failures f
 		                  WHERE f.transaction_id = t.id AND f.retry_at > $1)
 		ORDER BY expires_at
@@ -276,7 +289,7 @@ func (r *TransactionRepo) ClearExpiryFailure(ctx context.Context, id uuid.UUID) 
 // ListByParent returns the direct children of a transaction, oldest first.
 func (r *TransactionRepo) ListByParent(ctx context.Context, parentID uuid.UUID) ([]domain.Transaction, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT `+transactionColumns+` FROM ledger.transactions WHERE parent_id = $1 ORDER BY created_at, id`, parentID)
+		`SELECT `+transactionColumns+` FROM ledger.transactions_current WHERE parent_id = $1 ORDER BY created_at, id`, parentID)
 	if err != nil {
 		return nil, errdefs.Internalf(err, "list children")
 	}

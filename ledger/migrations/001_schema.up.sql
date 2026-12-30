@@ -7,7 +7,9 @@ CREATE TYPE ledger.account_type AS ENUM ('asset', 'liability', 'revenue', 'expen
 CREATE TYPE ledger.transaction_status AS ENUM ('pending', 'posted', 'voided');
 CREATE TYPE ledger.entry_direction AS ENUM ('debit', 'credit');
 -- lineage is the ledger's; kind is the product's own word (free text)
-CREATE TYPE ledger.transaction_relation AS ENUM ('captures', 'reverses');
+-- settles and voids close a pending transaction: they move no money of
+-- their own, they are the fact that it was decided
+CREATE TYPE ledger.transaction_relation AS ENUM ('captures', 'reverses', 'settles', 'voids');
 CREATE TYPE ledger.owner_type AS ENUM ('customer', 'merchant', 'system');
 CREATE TYPE ledger.key_scope AS ENUM ('api', 'system');
 CREATE TYPE ledger.resource_type AS ENUM ('transaction');
@@ -23,26 +25,50 @@ CREATE TABLE ledger.accounts (
   UNIQUE (owner_type, owner_id, currency, type)
 );
 
+-- Insert-only. A pending transaction is never updated: a settles or voids
+-- child closes it, and ledger.transactions_current derives the status.
 CREATE TABLE ledger.transactions (
   id            UUID PRIMARY KEY DEFAULT uuidv7(),
   kind          TEXT NOT NULL,
-  status        ledger.transaction_status NOT NULL DEFAULT 'posted',
+  pending       BOOLEAN NOT NULL DEFAULT false, -- reserves until a settles or voids child closes it
   parent_id     UUID REFERENCES ledger.transactions(id),
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-  posted_at     TIMESTAMPTZ,
   expires_at    TIMESTAMPTZ,               -- pending only: when an internal hold lapses
   rail          TEXT NOT NULL DEFAULT 'internal' CHECK (rail <> ''), -- internal = never left the ledger
-  status_reason TEXT,                      -- why it is in its status: expired, bounced: ...
+  reason        TEXT,                      -- voids only: expired, bounced: ..., cancelled at rail
   relation      ledger.transaction_relation,
   description   TEXT NOT NULL DEFAULT '',   -- the caller's words, for display
   metadata      JSONB NOT NULL DEFAULT '{}', -- the caller's string tags, for display
   effective_at  TIMESTAMPTZ NOT NULL DEFAULT now(), -- the business date; may be earlier than created_at
   CONSTRAINT transactions_relation_check CHECK (relation IS NULL OR parent_id IS NOT NULL),
-  CONSTRAINT transactions_child_has_relation CHECK (parent_id IS NULL OR relation IS NOT NULL)
+  CONSTRAINT transactions_child_has_relation CHECK (parent_id IS NULL OR relation IS NOT NULL),
+  CONSTRAINT transactions_reason_on_voids CHECK (reason IS NULL OR relation = 'voids'),
+  CONSTRAINT transactions_closing_is_final CHECK (
+    relation IS NULL OR relation NOT IN ('settles', 'voids') OR (NOT pending AND expires_at IS NULL))
 );
 CREATE INDEX transactions_parent_relation_idx
   ON ledger.transactions(parent_id, relation) WHERE parent_id IS NOT NULL;
-CREATE INDEX transactions_pending_expiry_idx ON ledger.transactions(expires_at) WHERE status = 'pending';
+-- a pending transaction is closed once: settled or voided, never both
+CREATE UNIQUE INDEX transactions_one_close_idx
+  ON ledger.transactions(parent_id) WHERE relation IN ('settles', 'voids');
+CREATE INDEX transactions_pending_expiry_idx ON ledger.transactions(expires_at) WHERE pending;
+
+-- what every read sees: money transactions with their derived status.
+-- posted_at is when it became posted; status_reason is why it was voided
+CREATE VIEW ledger.transactions_current AS
+SELECT t.id, t.kind, t.relation, t.parent_id, t.rail, t.expires_at, t.created_at,
+  t.description, t.metadata, t.effective_at,
+  (CASE
+    WHEN NOT t.pending THEN 'posted'
+    WHEN c.relation = 'settles' THEN 'posted'
+    WHEN c.relation = 'voids' THEN 'voided'
+    ELSE 'pending'
+  END)::ledger.transaction_status AS status,
+  CASE WHEN NOT t.pending THEN t.created_at WHEN c.relation = 'settles' THEN c.created_at END AS posted_at,
+  c.reason AS status_reason
+FROM ledger.transactions t
+LEFT JOIN ledger.transactions c ON c.parent_id = t.id AND c.relation IN ('settles', 'voids')
+WHERE t.relation IS DISTINCT FROM 'settles' AND t.relation IS DISTINCT FROM 'voids';
 
 CREATE TABLE ledger.entries (
   id             UUID PRIMARY KEY DEFAULT uuidv7(),
@@ -126,14 +152,14 @@ SELECT
   COALESCE(SUM(e.amount) FILTER (WHERE e.direction = 'debit'), 0) AS total,
   COALESCE((
     SELECT SUM(ce.amount)
-    FROM ledger.transactions c
+    FROM ledger.transactions_current c
     JOIN ledger.entries ce ON ce.transaction_id = c.id
     WHERE c.parent_id = t.id AND c.relation = 'captures' AND c.status = 'posted'
       AND ce.direction = 'debit'
   ), 0) AS captured,
   COALESCE((
     SELECT SUM(re.amount)
-    FROM ledger.transactions r
+    FROM ledger.transactions_current r
     JOIN ledger.entries re ON re.transaction_id = r.id
     WHERE r.parent_id = t.id AND r.relation = 'reverses' AND r.status = 'posted'
       AND re.direction = 'credit'
@@ -142,9 +168,9 @@ FROM ledger.transactions t
 JOIN ledger.entries e ON e.transaction_id = t.id
 GROUP BY t.id;
 
--- History is append-only: entries never change, transactions are never
--- deleted or truncated, and a transaction changes once at most: from pending
--- to posted (setting posted_at) or to voided (setting status_reason).
+-- History is append-only: entries and transactions are never updated,
+-- deleted or truncated. UPDATE stays granted on transactions only because
+-- SELECT ... FOR UPDATE needs it; the trigger refuses the update itself.
 CREATE FUNCTION ledger.reject_mutation() RETURNS trigger AS $$
 BEGIN
   RAISE EXCEPTION 'ledger tables are append-only: % on % not allowed', TG_OP, TG_TABLE_NAME
@@ -156,8 +182,8 @@ CREATE TRIGGER entries_immutable
   BEFORE UPDATE OR DELETE ON ledger.entries
   FOR EACH ROW EXECUTE FUNCTION ledger.reject_mutation();
 
-CREATE TRIGGER transactions_no_delete
-  BEFORE DELETE ON ledger.transactions
+CREATE TRIGGER transactions_immutable
+  BEFORE UPDATE OR DELETE ON ledger.transactions
   FOR EACH ROW EXECUTE FUNCTION ledger.reject_mutation();
 
 -- TRUNCATE skips row triggers, so it is refused separately
@@ -169,41 +195,24 @@ CREATE TRIGGER transactions_no_truncate
   BEFORE TRUNCATE ON ledger.transactions
   FOR EACH STATEMENT EXECUTE FUNCTION ledger.reject_mutation();
 
-CREATE FUNCTION ledger.transactions_restrict_update() RETURNS trigger AS $$
+-- only a pending transaction can be closed
+CREATE FUNCTION ledger.assert_closes_pending() RETURNS trigger AS $$
 BEGIN
-  IF NEW.id <> OLD.id
-     OR NEW.kind <> OLD.kind
-     OR NEW.parent_id IS DISTINCT FROM OLD.parent_id
-     OR NEW.relation  IS DISTINCT FROM OLD.relation
-     OR NEW.rail      IS DISTINCT FROM OLD.rail
-     OR NEW.description IS DISTINCT FROM OLD.description
-     OR NEW.metadata  IS DISTINCT FROM OLD.metadata
-     OR NEW.effective_at <> OLD.effective_at
-     OR NEW.expires_at IS DISTINCT FROM OLD.expires_at
-     OR NEW.created_at <> OLD.created_at THEN
-    RAISE EXCEPTION 'only status, posted_at and status_reason may change on transactions'
-      USING ERRCODE = 'restrict_violation';
-  END IF;
-  IF NOT (
-       (OLD.status = 'pending' AND NEW.status = 'posted'
-          AND OLD.posted_at IS NULL AND NEW.posted_at IS NOT NULL
-          AND NEW.status_reason IS NOT DISTINCT FROM OLD.status_reason)
-    OR (OLD.status = 'pending' AND NEW.status = 'voided'
-          AND NEW.posted_at IS NULL)
-  ) THEN
-    RAISE EXCEPTION 'transaction % may not go from % to %', OLD.id, OLD.status, NEW.status
+  IF NOT EXISTS (SELECT 1 FROM ledger.transactions WHERE id = NEW.parent_id AND pending) THEN
+    RAISE EXCEPTION 'transaction % is not pending and cannot be closed', NEW.parent_id
       USING ERRCODE = 'restrict_violation';
   END IF;
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE TRIGGER transactions_immutable
-  BEFORE UPDATE ON ledger.transactions
-  FOR EACH ROW EXECUTE FUNCTION ledger.transactions_restrict_update();
+CREATE TRIGGER transactions_close_pending_only
+  BEFORE INSERT ON ledger.transactions
+  FOR EACH ROW WHEN (NEW.relation IN ('settles', 'voids'))
+  EXECUTE FUNCTION ledger.assert_closes_pending();
 
 -- Every transaction balances: at least two entries, debits equal to credits,
--- all in one currency.
+-- all in one currency. A settles or voids row moves no money: no entries.
 -- The application validates this first; these triggers are the backstop
 -- against a manual insert or a bug. They are deferred to COMMIT, when all of a
 -- transaction's entries are written, and fire on both tables so a transaction
@@ -214,7 +223,9 @@ DECLARE
   debits bigint;
   credits bigint;
   currencies int;
+  closing boolean;
 BEGIN
+  SELECT relation IN ('settles', 'voids') INTO closing FROM ledger.transactions WHERE id = txn;
   SELECT count(*),
          COALESCE(SUM(e.amount) FILTER (WHERE e.direction = 'debit'), 0),
          COALESCE(SUM(e.amount) FILTER (WHERE e.direction = 'credit'), 0),
@@ -222,6 +233,13 @@ BEGIN
     INTO n, debits, credits, currencies
     FROM ledger.entries e JOIN ledger.accounts a ON a.id = e.account_id
     WHERE e.transaction_id = txn;
+  IF closing THEN
+    IF n > 0 THEN
+      RAISE EXCEPTION 'transaction % closes its parent and may not move money', txn
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN;
+  END IF;
   IF n < 2 OR debits <> credits THEN
     RAISE EXCEPTION 'transaction % does not balance: % entries, debits %, credits %', txn, n, debits, credits
       USING ERRCODE = 'check_violation';
