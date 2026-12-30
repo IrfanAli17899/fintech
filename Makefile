@@ -8,7 +8,7 @@ up:
 
 db-reset:
 	docker compose exec postgres psql -U fintech -d fintech -c \
-	  "DROP SCHEMA IF EXISTS public CASCADE; DROP SCHEMA IF EXISTS ledger CASCADE; DROP SCHEMA IF EXISTS rails CASCADE; CREATE SCHEMA public;"
+	  "DROP SCHEMA IF EXISTS public CASCADE; DROP SCHEMA IF EXISTS ledger CASCADE; DROP SCHEMA IF EXISTS rails CASCADE; DROP SCHEMA IF EXISTS payments CASCADE; CREATE SCHEMA public;"
 
 db-shell:
 	docker compose exec postgres psql -U fintech -d fintech

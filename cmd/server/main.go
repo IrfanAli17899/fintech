@@ -13,6 +13,7 @@ import (
 	"github.com/irfanali17899/fintech/internal/app"
 	"github.com/irfanali17899/fintech/internal/config"
 	"github.com/irfanali17899/fintech/ledger"
+	"github.com/irfanali17899/fintech/payments"
 	platformconfig "github.com/irfanali17899/fintech/platform/config"
 	"github.com/irfanali17899/fintech/platform/database"
 	"github.com/irfanali17899/fintech/platform/obs"
@@ -75,7 +76,8 @@ func main() {
 	// the modules of this deployment, in dependency order
 	railsMod := rails.New(db)
 	ledgerMod := ledger.New(db, railsMod.Registry(), ledger.WithMaxBackdate(cfg.MaxBackdate), ledger.WithKeyTTL(cfg.KeyTTL))
-	mods := []app.Module{railsMod, ledgerMod}
+	paymentsMod := payments.New(db, ledgerMod.API())
+	mods := []app.Module{railsMod, ledgerMod, paymentsMod}
 
 	if err := app.Prepare(ctx, db, cfg.DatabaseURL, mods); err != nil {
 		fatal("prepare", err)
