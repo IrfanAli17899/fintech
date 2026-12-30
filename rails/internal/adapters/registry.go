@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"time"
 
-	"github.com/irfanali17899/fintech/ledger/ports"
+	"github.com/irfanali17899/fintech/payments/ports"
 	"github.com/irfanali17899/fintech/platform/database"
 	"github.com/irfanali17899/fintech/rails/internal/domain"
 	"github.com/irfanali17899/fintech/rails/internal/persistence"
@@ -49,7 +49,7 @@ func (r *Registry) ClaimDue(ctx context.Context, now time.Time, lease time.Durat
 			Ref:           d.Ref,
 			Kind:          ports.OutcomeKind(d.Kind),
 			Key:           d.Key,
-			TransactionID: d.TransactionID,
+			IntentID: d.IntentID,
 			Amount:        d.Amount,
 			Decision:      ports.Decision(d.Verdict),
 			Reason:        deref(d.Reason),
@@ -95,7 +95,7 @@ func (r *Registry) Attempts(ctx context.Context, afterRef string, limit int) ([]
 	out := make([]ports.AttemptRecord, len(page))
 	for i, a := range page {
 		out[i] = ports.AttemptRecord{
-			Rail: a.Rail, Ref: a.Ref, TransactionID: a.TransactionID,
+			Rail: a.Rail, Ref: a.Ref, IntentID: a.IntentID,
 			Amount: a.Amount, Currency: a.Currency, CreatedAt: a.CreatedAt, Outcomes: byRef[a.Ref],
 		}
 	}
@@ -123,7 +123,7 @@ func (r *Registry) StatementBreaks(ctx context.Context, before time.Time) ([]por
 	for i, b := range breaks {
 		out[i] = ports.StatementBreak{
 			Reason: b.Reason, Rail: b.Rail, Ref: b.Ref, Kind: ports.OutcomeKind(b.Kind), Key: b.Key,
-			TransactionID: b.TransactionID, RailAmount: b.RailAmount, BankAmount: b.BankAmount, Currency: b.Currency,
+			IntentID: b.IntentID, RailAmount: b.RailAmount, BankAmount: b.BankAmount, Currency: b.Currency,
 		}
 	}
 	return out, nil

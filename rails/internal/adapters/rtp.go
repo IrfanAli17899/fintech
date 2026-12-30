@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/irfanali17899/fintech/ledger/ports"
+	"github.com/irfanali17899/fintech/payments/ports"
 	"github.com/irfanali17899/fintech/rails/internal/domain"
 )
 
@@ -31,7 +31,7 @@ func (r *RTPRail) Properties() ports.RailProperties {
 // bounced when the rail does not carry the currency.
 func (r *RTPRail) Initiate(ctx context.Context, req ports.RailInitiateRequest) error {
 	a := domain.Attempt{
-		Ref: strings.ToUpper(r.name) + "-" + req.TransactionID.String(), Rail: r.name, TransactionID: req.TransactionID,
+		Ref: strings.ToUpper(r.name) + "-" + req.IntentID.String(), Rail: r.name, IntentID: req.IntentID,
 		Amount: req.Amount, Currency: req.Currency,
 	}
 	d := domain.Decision{Ref: a.Ref, Kind: domain.KindSettle, Amount: a.Amount, Verdict: domain.VerdictSettled}

@@ -18,11 +18,6 @@ type VoidCommand struct {
 
 // Void releases whatever a hold still reserves and marks it voided. Captures
 // already posted against it are untouched.
-//
-// A rail-backed hold is not voided here: a cancel is queued for the rail in
-// the same transaction, and the outcome worker voids the hold once the rail
-// confirms. The hold comes back still pending; if the rail has already
-// settled it, it settles.
 func (s *Service) Void(ctx context.Context, cmd VoidCommand) (*domain.Transaction, bool, error) {
 	var (
 		voided   *domain.Transaction
@@ -40,9 +35,7 @@ func (s *Service) Void(ctx context.Context, cmd VoidCommand) (*domain.Transactio
 }
 
 // voidLocked is Void's work inside the caller's transaction: claim the key,
-// lock the hold, release what it still reserves. For a rail-backed hold it only
-// checks the rail can cancel and links the key; nothing changes until the rail
-// decides.
+// lock the hold, release what it still reserves.
 func (s *Service) voidLocked(ctx context.Context, r persistence.Stores, cmd VoidCommand) (*domain.Transaction, bool, error) {
 	hash := domain.HashOf("void", cmd.HoldID.String(), cmd.Reason)
 	return s.claimed(ctx, r, domain.SpaceFor(cmd.System, cmd.Caller), cmd.IdempotencyKey, hash, func() (*domain.Transaction, error) {
@@ -61,29 +54,14 @@ func (s *Service) voidLocked(ctx context.Context, r persistence.Stores, cmd Void
 	})
 }
 
-// void checks a hold can go and, unless its rail decides, releases it.
+// void checks a hold can go and releases it.
 func (s *Service) void(ctx context.Context, r persistence.Stores, cmd VoidCommand) (*domain.Transaction, error) {
 	h, err := s.lockPending(ctx, r, cmd.HoldID)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkManager(h, cmd.Caller, cmd.System); err != nil {
+	if err := checkManager(h, cmd.Caller); err != nil {
 		return nil, err
-	}
-
-	if h.RailBacked() && !cmd.System {
-		// checked before the key is linked, so a refusal never spends it.
-		// A pending refund child is a rail.Reverse in flight, which no rail
-		// can withdraw; it settles or is refused.
-		if h.Relation != nil && *h.Relation == domain.RelationReverses {
-			return nil, domain.ErrRailCannotCancel(h.ID, h.Rail)
-		}
-		if rail, ok := s.rails.Get(h.Rail); !ok || !rail.Properties().CanCancel {
-			return nil, domain.ErrRailCannotCancel(h.ID, h.Rail)
-		}
-		return h, r.RailCommands.Enqueue(ctx, domain.RailCommand{
-			Command: domain.CommandCancel, Rail: h.Rail, TransactionID: h.ID, Amount: h.Total(),
-		})
 	}
 
 	var reason *string
@@ -96,18 +74,4 @@ func (s *Service) void(ctx context.Context, r persistence.Stores, cmd VoidComman
 	h.Status = domain.TransactionStatusVoided
 	h.StatusReason = reason
 	return h, nil
-}
-
-// Bounce voids a deferred transaction whose rail rejected it before settlement.
-func (s *Service) Bounce(ctx context.Context, id uuid.UUID, reason string) (*domain.Transaction, bool, error) {
-	return s.Void(ctx, VoidCommand{
-		HoldID:         id,
-		IdempotencyKey: "bounce:" + id.String(),
-		Reason:         "bounced: " + reason,
-		System:         true,
-	})
-}
-
-func (s *Service) systemVoid(ctx context.Context, id uuid.UUID, key, reason string) (*domain.Transaction, bool, error) {
-	return s.Void(ctx, VoidCommand{HoldID: id, IdempotencyKey: key, Reason: reason, System: true})
 }

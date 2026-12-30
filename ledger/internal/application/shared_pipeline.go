@@ -9,37 +9,23 @@ import (
 )
 
 // post runs a validated transaction through account resolution, the overdraft
-// check and persistence, and queues the rail's initiate in the same
-// transaction. The caller owns the tx, the idempotency claim, and any
-// follow-up such as status flips or key linking.
+// check and persistence. The caller owns the tx, the idempotency claim, and
+// any follow-up such as closing a hold or linking the key.
 func (s *Service) post(ctx context.Context, r persistence.Stores, t domain.Transaction) (*domain.Transaction, error) {
 	if t.ID == uuid.Nil {
 		t.ID = uuid.Must(uuid.NewV7())
 	}
-	accMap, currency, err := s.resolveAccounts(ctx, r, t)
+	accMap, _, err := s.resolveAccounts(ctx, r, t)
 	if err != nil {
 		return nil, err
 	}
-	// Funds first: the check reads Debits+PendingDebits, which don't depend on
-	// the status the rail picks, and a rejected post must never reach a rail.
 	if err := s.checkFunds(ctx, r, t, accMap); err != nil {
-		return nil, err
-	}
-	initiate, err := s.prepareRail(&t)
-	if err != nil {
 		return nil, err
 	}
 	if t.Status == domain.TransactionStatusPending && t.ExpiresAt == nil && t.ExpiresAfter == 0 {
 		t.ExpiresAfter = domain.DefaultHoldTTL
 	}
-	created, err := s.write(ctx, r, t)
-	if err != nil || !initiate {
-		return created, err
-	}
-	return created, r.RailCommands.Enqueue(ctx, domain.RailCommand{
-		Command: domain.CommandInitiate, Rail: created.Rail, TransactionID: created.ID,
-		Amount: created.Total(), Currency: currency, Kind: created.Kind,
-	})
+	return s.write(ctx, r, t)
 }
 
 // resolveAccounts loads every account the transaction touches and enforces
@@ -64,32 +50,6 @@ func (s *Service) resolveAccounts(ctx context.Context, r persistence.Stores, t d
 		}
 	}
 	return accMap, currency, nil
-}
-
-// prepareRail resolves the transaction's rail and reports whether it must be
-// asked to move the money. A rail-backed transfer is pending until the rail
-// decides.
-func (s *Service) prepareRail(t *domain.Transaction) (bool, error) {
-	if t.Rail == "" {
-		t.Rail = domain.RailInternal
-	}
-	rail, ok := s.rails.Get(t.Rail)
-	if !ok {
-		return false, domain.ErrUnknownRail(t.Rail)
-	}
-	if !t.RailBacked() || t.ParentID != nil {
-		return false, nil // internal, or a child of a transfer the rail already knows
-	}
-	// nothing would ever settle, void or expire it: rail-backed holds are the
-	// rail's to resolve, and an instant rail decides at once
-	if t.Status == domain.TransactionStatusPending && rail.Properties().Instant {
-		return false, domain.ErrPendingOnInstantRail(t.Rail)
-	}
-	t.Status = domain.TransactionStatusPending
-	if t.ExpiresAt == nil {
-		t.ExpiresAfter = rail.Properties().SettlementDelay + domain.SettlementGrace
-	}
-	return true, nil
 }
 
 // checkFunds locks the balance rows of every touched account (ids are sorted,
@@ -210,9 +170,9 @@ func pendingSums(t domain.Transaction) map[uuid.UUID]domain.AccountSums {
 }
 
 // checkManager refuses a change to a managed transaction from anyone but its
-// managing module. System work (the outcome worker) acts for the rail.
-func checkManager(t *domain.Transaction, caller string, system bool) error {
-	if t.ManagedBy != "" && t.ManagedBy != caller && !system {
+// managing module, the ledger's own jobs included.
+func checkManager(t *domain.Transaction, caller string) error {
+	if t.ManagedBy != "" && t.ManagedBy != caller {
 		return domain.ErrTransactionManaged(t.ID, t.ManagedBy)
 	}
 	return nil

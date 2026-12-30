@@ -92,7 +92,7 @@ func (r *EntryRepo) ListByTransaction(ctx context.Context, txID uuid.UUID) ([]do
 func (r *EntryRepo) ListByAccount(ctx context.Context, accountID uuid.UUID, f domain.HistoryFilter) ([]domain.AccountEntry, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT e.seq, e.amount, e.direction, e.created_at, t.posted_at, t.effective_at,
-		       t.id, t.kind, t.description, t.status, t.rail, t.parent_id
+		       t.id, t.kind, t.description, t.status, t.parent_id
 		FROM ledger.entries e
 		JOIN ledger.transactions_current t ON t.id = e.transaction_id
 		WHERE e.account_id = $1 AND ($2 = 0 OR e.seq < $2)
@@ -109,7 +109,7 @@ func (r *EntryRepo) ListByAccount(ctx context.Context, accountID uuid.UUID, f do
 	out := make([]domain.AccountEntry, 0, f.Limit)
 	for rows.Next() {
 		var a domain.AccountEntry
-		if err := rows.Scan(&a.Seq, &a.Amount, &a.Direction, &a.CreatedAt, &a.PostedAt, &a.EffectiveAt, &a.TransactionID, &a.Kind, &a.Description, &a.Status, &a.Rail, &a.ParentID); err != nil {
+		if err := rows.Scan(&a.Seq, &a.Amount, &a.Direction, &a.CreatedAt, &a.PostedAt, &a.EffectiveAt, &a.TransactionID, &a.Kind, &a.Description, &a.Status, &a.ParentID); err != nil {
 			return nil, errdefs.Internalf(err, "scan account entry")
 		}
 		out = append(out, a)

@@ -5,11 +5,13 @@ package application
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	ledgerapi "github.com/irfanali17899/fintech/ledger/api"
 	"github.com/irfanali17899/fintech/payments/internal/domain"
 	"github.com/irfanali17899/fintech/payments/internal/persistence"
+	"github.com/irfanali17899/fintech/payments/ports"
 	"github.com/irfanali17899/fintech/platform/errdefs"
 )
 
@@ -18,13 +20,22 @@ import (
 const Module = "payments"
 
 type Service struct {
-	intents *persistence.IntentRepo
-	ledger  ledgerapi.Ledger
+	intents  *persistence.IntentRepo
+	commands *persistence.RailCommandRepo
+	ledger   ledgerapi.Ledger
+	rails    ports.RailRegistry
+	tel      *telemetry
 }
 
-func NewService(intents *persistence.IntentRepo, ledger ledgerapi.Ledger) *Service {
-	return &Service{intents: intents, ledger: ledger}
+func NewService(intents *persistence.IntentRepo, commands *persistence.RailCommandRepo, ledger ledgerapi.Ledger, rails ports.RailRegistry) *Service {
+	return &Service{intents: intents, commands: commands, ledger: ledger, rails: rails, tel: newTelemetry(rails)}
 }
+
+// Close releases what the service registered globally: the backlog gauges'
+// callback, which would otherwise keep polling a closed database.
+func (s *Service) Close() error { return s.tel.unregister() }
+
+func (s *Service) Now(ctx context.Context) (time.Time, error) { return s.commands.Now(ctx) }
 
 // Create records the intent first, in its own transaction, then places its
 // hold. A retry with the same key finds the intent and finishes whatever a
@@ -32,6 +43,9 @@ func NewService(intents *persistence.IntentRepo, ledger ledgerapi.Ledger) *Servi
 func (s *Service) Create(ctx context.Context, i domain.Intent) (*domain.Intent, bool, error) {
 	if err := i.Validate(); err != nil {
 		return nil, false, err
+	}
+	if _, ok := s.rails.Get(i.Rail); !ok {
+		return nil, false, domain.ErrUnknownRail(i.Rail)
 	}
 	i.RequestHash = i.Hash()
 	acc, err := s.ledger.GetAccount(ctx, i.DebitAccount)
@@ -86,6 +100,6 @@ func (s *Service) placeHold(ctx context.Context, i *domain.Intent) error {
 		return err
 	}
 	return s.intents.PlaceHold(ctx, i.ID, res.Transaction.ID, domain.RailCommand{
-		Command: "initiate", Rail: i.Rail, IntentID: i.ID, Amount: i.Amount, Currency: i.Currency, Kind: i.Kind,
+		Command: domain.CommandInitiate, Rail: i.Rail, IntentID: i.ID, Amount: i.Amount, Currency: i.Currency, Kind: i.Kind,
 	})
 }

@@ -38,7 +38,7 @@ func (a *Admin) Reconcile(ctx context.Context) (api.ReconciliationReport, error)
 		return api.ReconciliationReport{}, err
 	}
 	out := api.ReconciliationReport{
-		At: rep.At, AttemptsChecked: rep.AttemptsChecked,
+		At:           rep.At,
 		Findings:     make([]api.Finding, len(rep.Findings)),
 		TrialBalance: make([]api.TrialBalanceLine, len(rep.TrialBalance)),
 	}
@@ -46,10 +46,7 @@ func (a *Admin) Reconcile(ctx context.Context) (api.ReconciliationReport, error)
 		out.TrialBalance[i] = api.TrialBalanceLine{Currency: l.Currency, AccountType: string(l.Type), Sums: sums(l.Sums)}
 	}
 	for i, f := range rep.Findings {
-		out.Findings[i] = api.Finding{
-			Kind: string(f.Kind), Reason: f.Reason, Rail: f.Rail, Ref: f.Ref,
-			TransactionID: f.TransactionID, Detail: f.Detail,
-		}
+		out.Findings[i] = api.Finding{Kind: string(f.Kind), Detail: f.Detail}
 	}
 	return out, nil
 }

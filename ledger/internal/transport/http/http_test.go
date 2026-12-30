@@ -88,7 +88,7 @@ const postBody = `{"kind":"topup","idempotency_key":"k1","entries":[]}`
 
 func TestPost_NewIs201ReplayIs200(t *testing.T) {
 	f := &fakeLedger{result: api.Result{Transaction: api.Transaction{
-		ID: uuid.New(), Status: api.StatusPending, Rail: "card",
+		ID: uuid.New(), Status: api.StatusPending, ManagedBy: "payments",
 		Summary: api.Summary{Total: 5000, Remaining: 5000, Settlement: api.StatusPending},
 	}}}
 	mux := serve(f, &fakeAdmin{})
@@ -97,7 +97,7 @@ func TestPost_NewIs201ReplayIs200(t *testing.T) {
 	if code != http.StatusCreated {
 		t.Fatalf("new transaction: status %d, want 201", code)
 	}
-	if body["status"] != "pending" || body["summary"].(map[string]any)["total"] != float64(5000) {
+	if body["status"] != "pending" || body["managed_by"] != "payments" || body["summary"].(map[string]any)["total"] != float64(5000) {
 		t.Fatalf("response shape: %v", body)
 	}
 
@@ -160,11 +160,10 @@ func TestRequestErrors_NeverReachTheLedger(t *testing.T) {
 
 func TestReconciliation_ReportShape(t *testing.T) {
 	a := &fakeAdmin{report: api.ReconciliationReport{
-		AttemptsChecked: 3,
 		Findings: []api.Finding{
-			{Kind: "divergence", Reason: "voided_but_live"},
-			{Kind: "divergence", Reason: "voided_but_live"},
-			{Kind: "orphan_attempt"},
+			{Kind: "balance_drift"},
+			{Kind: "balance_drift"},
+			{Kind: "trial_balance"},
 		},
 		TrialBalance: []api.TrialBalanceLine{{Currency: "PKR", AccountType: "asset", Sums: api.Sums{Debits: 700}}},
 	}}
@@ -173,7 +172,7 @@ func TestReconciliation_ReportShape(t *testing.T) {
 		t.Fatalf("status %d clean %v", code, body["clean"])
 	}
 	counts := body["counts"].(map[string]any)
-	if counts["divergence:voided_but_live"] != float64(2) || counts["orphan_attempt"] != float64(1) {
+	if counts["balance_drift"] != float64(2) || counts["trial_balance"] != float64(1) {
 		t.Fatalf("counts: %v", counts)
 	}
 	line := body["trial_balance"].([]any)[0].(map[string]any)

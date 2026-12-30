@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/irfanali17899/fintech/ledger/ports"
+	"github.com/irfanali17899/fintech/payments/ports"
 	"github.com/irfanali17899/fintech/platform/database"
 	"github.com/irfanali17899/fintech/rails"
 	"github.com/irfanali17899/fintech/rails/internal/adapters"
@@ -71,7 +71,7 @@ var ctx = context.Background()
 func initiate(t *testing.T, r ports.Rail, amount int64, currency string) uuid.UUID {
 	t.Helper()
 	id := uuid.New()
-	if err := r.Initiate(ctx, ports.RailInitiateRequest{TransactionID: id, Amount: amount, Currency: currency, Kind: "payment"}); err != nil {
+	if err := r.Initiate(ctx, ports.RailInitiateRequest{IntentID: id, Amount: amount, Currency: currency, Kind: "payment"}); err != nil {
 		t.Fatal(err)
 	}
 	return id
@@ -81,7 +81,7 @@ func initiate(t *testing.T, r ports.Rail, amount int64, currency string) uuid.UU
 func (e env) decided(t *testing.T, id uuid.UUID) []domain.Delivery {
 	t.Helper()
 	var ref string
-	if err := e.db.QueryRowContext(ctx, `SELECT ref FROM rails.attempts WHERE transaction_id = $1`, id).Scan(&ref); err != nil {
+	if err := e.db.QueryRowContext(ctx, `SELECT ref FROM rails.attempts WHERE intent_id = $1`, id).Scan(&ref); err != nil {
 		t.Fatal(err)
 	}
 	ds, err := e.decisions.ByRefs(ctx, []string{ref})
@@ -107,10 +107,10 @@ func TestCard_InitiateRecordsAttemptWithNoDecision(t *testing.T) {
 		t.Fatalf("a card authorization is undecided until the network settles it, got %+v", ds)
 	}
 	// a retried Initiate is a no-op; one with another amount is refused
-	if err := e.card.Initiate(ctx, ports.RailInitiateRequest{TransactionID: id, Amount: 1000, Currency: "PKR"}); err != nil {
+	if err := e.card.Initiate(ctx, ports.RailInitiateRequest{IntentID: id, Amount: 1000, Currency: "PKR"}); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
-	err := e.card.Initiate(ctx, ports.RailInitiateRequest{TransactionID: id, Amount: 999, Currency: "PKR"})
+	err := e.card.Initiate(ctx, ports.RailInitiateRequest{IntentID: id, Amount: 999, Currency: "PKR"})
 	if !errors.Is(err, domain.ErrConflictingRetry) {
 		t.Fatalf("want ErrConflictingRetry, got %v", err)
 	}
@@ -231,7 +231,7 @@ func TestDeliveries_FailureBacksOffAndAckEndsIt(t *testing.T) {
 		got, err := e.registry.ClaimDue(ctx, at, time.Minute, 1000)
 		must(t, err)
 		for i := range got {
-			if got[i].TransactionID == id {
+			if got[i].IntentID == id {
 				return &got[i]
 			}
 		}
@@ -265,10 +265,10 @@ func TestRailFactsAreAppendOnly(t *testing.T) {
 	_, err := e.sim.Statement(ctx, "raast")
 	must(t, err)
 	for _, q := range []string{
-		`UPDATE rails.attempts SET amount = 1 WHERE transaction_id = $1`,
-		`DELETE FROM rails.attempts WHERE transaction_id = $1`,
-		`UPDATE rails.decisions SET amount = 1 WHERE ref = (SELECT ref FROM rails.attempts WHERE transaction_id = $1)`,
-		`UPDATE rails.statement_lines SET amount = 1 WHERE ref = (SELECT ref FROM rails.attempts WHERE transaction_id = $1)`,
+		`UPDATE rails.attempts SET amount = 1 WHERE intent_id = $1`,
+		`DELETE FROM rails.attempts WHERE intent_id = $1`,
+		`UPDATE rails.decisions SET amount = 1 WHERE ref = (SELECT ref FROM rails.attempts WHERE intent_id = $1)`,
+		`UPDATE rails.statement_lines SET amount = 1 WHERE ref = (SELECT ref FROM rails.attempts WHERE intent_id = $1)`,
 	} {
 		if _, err := e.db.ExecContext(ctx, q, id); err == nil {
 			t.Fatalf("%s: want refused", q)
@@ -283,7 +283,7 @@ func (e env) breaksFor(t *testing.T, id uuid.UUID, before time.Time) map[string]
 	must(t, err)
 	out := map[string]ports.StatementBreak{}
 	for _, b := range all {
-		if b.TransactionID != nil && *b.TransactionID == id {
+		if b.IntentID != nil && *b.IntentID == id {
 			out[b.Reason] = b
 		}
 	}
@@ -320,7 +320,7 @@ func TestStatement_BreaksBetweenBankAndRail(t *testing.T) {
 	missing := initiate(t, e.raast, 300, "PKR")
 	wrong := initiate(t, e.raast, 400, "PKR")
 	var ref string
-	must(t, e.db.QueryRowContext(ctx, `SELECT ref FROM rails.attempts WHERE transaction_id = $1`, wrong).Scan(&ref))
+	must(t, e.db.QueryRowContext(ctx, `SELECT ref FROM rails.attempts WHERE intent_id = $1`, wrong).Scan(&ref))
 
 	// the bank reports the second one with a different amount, and a line of
 	// its own; then a later statement that leaves the first one out
@@ -342,7 +342,7 @@ func TestStatement_BreaksBetweenBankAndRail(t *testing.T) {
 	must(t, err)
 	found := false
 	for _, b := range all {
-		found = found || (b.Reason == "unmatched" && b.Ref == stray && b.TransactionID == nil && b.BankAmount == 50)
+		found = found || (b.Reason == "unmatched" && b.Ref == stray && b.IntentID == nil && b.BankAmount == 50)
 	}
 	if !found {
 		t.Fatal("want the bank's own line unmatched")

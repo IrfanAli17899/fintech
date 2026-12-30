@@ -14,7 +14,7 @@ import (
 // batchSize, one transaction per hold: the row is selected FOR UPDATE SKIP
 // LOCKED and voided in the same transaction, so replicas partition the work
 // and no transaction ever holds balance locks for more than one hold.
-// Rail-backed holds are never expired here; their rail resolves them.
+// Managed holds are never expired here; their module resolves them.
 //
 // A hold that fails to expire is recorded and retried later with backoff,
 // and the batch moves on: one bad hold must not stop every other expiry.

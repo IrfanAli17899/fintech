@@ -12,13 +12,13 @@ import (
 )
 
 // DecisionRepo records what rails decide and hands those decisions to the
-// ledger: decisions are insert-only, deliveries carry the work state.
+// payments: decisions are insert-only, deliveries carry the work state.
 type DecisionRepo struct{ db database.DBTX }
 
 func NewDecisionRepo(db database.DBTX) *DecisionRepo    { return &DecisionRepo{db: db} }
 func (r *DecisionRepo) WithTx(tx *sql.Tx) *DecisionRepo { return &DecisionRepo{db: tx} }
 
-// Record inserts a decision and, when the ledger must act on it, its
+// Record inserts a decision and, when payments must act on it, its
 // delivery. Recording the same decision again is a no-op; a different one
 // under the same (ref, kind, key) is refused.
 func (r *DecisionRepo) Record(ctx context.Context, d domain.Decision, deliver bool) error {
@@ -82,12 +82,12 @@ func (r *DecisionRepo) RefundedTotal(ctx context.Context, ref string) (int64, er
 }
 
 const deliveryColumns = `d.ref, d.kind, d.key, d.amount, d.decision, d.reason, d.created_at,
-	a.rail, a.transaction_id, l.ref IS NOT NULL, l.applied_at, COALESCE(l.attempt_count, 0), l.last_error,
+	a.rail, a.intent_id, l.ref IS NOT NULL, l.applied_at, COALESCE(l.attempt_count, 0), l.last_error,
 	COALESCE(l.updated_at, d.created_at)`
 
 func scanDelivery(row interface{ Scan(...any) error }, x *domain.Delivery) error {
 	return row.Scan(&x.Ref, &x.Kind, &x.Key, &x.Amount, &x.Verdict, &x.Reason, &x.CreatedAt,
-		&x.Rail, &x.TransactionID, &x.Delivered, &x.AppliedAt, &x.AttemptCount, &x.LastError, &x.UpdatedAt)
+		&x.Rail, &x.IntentID, &x.Delivered, &x.AppliedAt, &x.AttemptCount, &x.LastError, &x.UpdatedAt)
 }
 
 func (r *DecisionRepo) query(ctx context.Context, q string, args ...any) ([]domain.Delivery, error) {
@@ -146,7 +146,7 @@ func (r *DecisionRepo) ClaimDue(ctx context.Context, now time.Time, lease time.D
 		now, now.Add(lease), limit)
 }
 
-// MarkApplied records the ledger's ack and releases the lease.
+// MarkApplied records payments' ack and releases the lease.
 func (r *DecisionRepo) MarkApplied(ctx context.Context, ref string, kind domain.Kind, key string) error {
 	_, err := r.db.ExecContext(ctx, `
 		UPDATE rails.deliveries
@@ -175,7 +175,7 @@ func (r *DecisionRepo) RecordFailure(ctx context.Context, ref string, kind domai
 	return nil
 }
 
-// Backlog counts decisions the ledger has not applied yet and ages the
+// Backlog counts decisions payments has not applied yet and ages the
 // oldest, against the database's clock.
 func (r *DecisionRepo) Backlog(ctx context.Context) (unapplied int64, oldest float64, err error) {
 	err = r.db.QueryRowContext(ctx, `

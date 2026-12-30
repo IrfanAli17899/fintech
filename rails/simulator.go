@@ -11,8 +11,8 @@ import (
 // decide later, as their network would by webhook, and imports the bank's
 // statements.
 type Simulator interface {
-	Settle(ctx context.Context, transactionID uuid.UUID) error
-	Bounce(ctx context.Context, transactionID uuid.UUID, reason string) error
+	Settle(ctx context.Context, intentID uuid.UUID) error
+	Bounce(ctx context.Context, intentID uuid.UUID, reason string) error
 	Statement(ctx context.Context, rail string) (int64, error)
 	AddStatementLine(ctx context.Context, l StatementLine) error
 }

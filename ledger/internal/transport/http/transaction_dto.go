@@ -18,7 +18,6 @@ type entryRequest struct {
 type createTransactionRequest struct {
 	Kind           string            `json:"kind"`
 	Status         string            `json:"status,omitempty"`
-	Rail           string            `json:"rail,omitempty"`
 	ExpiresAt      *time.Time        `json:"expires_at,omitempty"`
 	IdempotencyKey string            `json:"idempotency_key"`
 	Entries        []entryRequest    `json:"entries"`
@@ -36,7 +35,6 @@ func (r createTransactionRequest) toCommand() api.PostTransaction {
 		IdempotencyKey: r.IdempotencyKey,
 		Kind:           r.Kind,
 		Status:         r.Status,
-		Rail:           r.Rail,
 		ExpiresAt:      r.ExpiresAt,
 		Entries:        entries,
 		Description:    r.Description,
@@ -99,7 +97,6 @@ type transactionResponse struct {
 	ParentID     *uuid.UUID        `json:"parent_id,omitempty"`
 	Status       string            `json:"status"`
 	StatusReason string            `json:"status_reason,omitempty"`
-	Rail         string            `json:"rail"`
 	ManagedBy    string            `json:"managed_by,omitempty"`
 	ExpiresAt    *time.Time        `json:"expires_at,omitempty"`
 	CreatedAt    time.Time         `json:"created_at"`
@@ -118,7 +115,7 @@ func toTransactionResponse(t api.Transaction) transactionResponse {
 	}
 	return transactionResponse{
 		ID: t.ID, Kind: t.Kind, Relation: t.Relation, ParentID: t.ParentID,
-		Status: t.Status, StatusReason: t.StatusReason, Rail: t.Rail, ManagedBy: t.ManagedBy,
+		Status: t.Status, StatusReason: t.StatusReason, ManagedBy: t.ManagedBy,
 		ExpiresAt: t.ExpiresAt, CreatedAt: t.CreatedAt, PostedAt: t.PostedAt, Entries: entries,
 		Description: t.Description, Metadata: t.Metadata, EffectiveAt: t.EffectiveAt,
 		Summary: summaryResponse{

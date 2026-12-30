@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/irfanali17899/fintech/ledger/ports"
+	"github.com/irfanali17899/fintech/payments/ports"
 	"github.com/irfanali17899/fintech/platform/database"
 	"github.com/irfanali17899/fintech/platform/errdefs"
 	"github.com/irfanali17899/fintech/platform/httpx"
@@ -15,7 +15,7 @@ import (
 	"github.com/irfanali17899/fintech/rails/internal/persistence"
 )
 
-// Module is the payment rails this deployment supports. The ledger drives it
+// Module is the payment rails this deployment supports. Payments drives it
 // through its ports; the simulator, on the admin listener, plays the outside
 // world that answers.
 type Module struct {
@@ -29,7 +29,6 @@ func New(db *database.DB) *Module {
 	statements := persistence.NewStatementRepo(db.DB)
 	store := adapters.NewStore(db, attempts, decisions)
 	rails := []ports.Rail{
-		adapters.NullRail{},
 		adapters.NewRTPRail(store, "raast", "PKR"),
 		adapters.NewRTPRail(store, "sarie", "SAR"),
 		adapters.NewCardRail(store, 48*time.Hour),
@@ -45,7 +44,7 @@ func New(db *database.DB) *Module {
 	}
 }
 
-// Registry is what the ledger needs from rails.
+// Registry is what payments needs from rails.
 func (m *Module) Registry() ports.RailRegistry { return m.registry }
 
 // Simulator decides transfers the way a network's webhook would.
@@ -62,14 +61,14 @@ func (m *Module) RegisterRoutes(*http.ServeMux) {}
 // RegisterAdminRoutes serves the simulator: stand-ins for the webhooks a real
 // network sends when it settles or bounces a transfer.
 func (m *Module) RegisterAdminRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /admin/rails/transactions/{id}/settle", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /admin/rails/payments/{id}/settle", func(w http.ResponseWriter, r *http.Request) {
 		id, err := httpx.PathUUID(r, "id")
 		if err == nil {
 			err = simulatorError(m.simulator.Settle(r.Context(), id))
 		}
 		httpx.NoContent(w, err)
 	})
-	mux.HandleFunc("POST /admin/rails/transactions/{id}/bounce", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /admin/rails/payments/{id}/bounce", func(w http.ResponseWriter, r *http.Request) {
 		id, err := httpx.PathUUID(r, "id")
 		var body bounceRequest
 		if err == nil {

@@ -37,13 +37,13 @@ type Decision struct {
 	CreatedAt time.Time
 }
 
-// Delivery is a decision on its way to the ledger, with its attempt's
+// Delivery is a decision on its way to payments, with its attempt's
 // correlation and the work state of handing it over.
 type Delivery struct {
 	Decision
 	Rail          string
-	TransactionID uuid.UUID
-	Delivered     bool // the decision needs ledger action at all
+	IntentID uuid.UUID
+	Delivered     bool // the decision needs payments action at all
 	AppliedAt     *time.Time
 	AttemptCount  int
 	LastError     *string
@@ -67,7 +67,7 @@ type StatementBreak struct {
 	Ref           string
 	Kind          Kind
 	Key           string
-	TransactionID *uuid.UUID // the attempt's, when there is one
+	IntentID *uuid.UUID // the attempt's, when there is one
 	RailAmount    int64      // 0 when unmatched
 	BankAmount    int64      // 0 when missing
 	Currency      string

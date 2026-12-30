@@ -78,17 +78,34 @@ func (i Intent) Hash() string {
 // placing it again after a crash finds the same hold.
 func (i Intent) LedgerKey() string { return "payments:" + i.ID.String() }
 
+const (
+	CommandInitiate = "initiate"
+	CommandCancel   = "cancel"
+	CommandRefund   = "refund"
+)
+
+// RailCommand is something payments has to tell a rail, queued in the same
+// transaction as the fact that needs it and sent by the relay.
 type RailCommand struct {
-	Command  string // initiate, cancel, refund
-	Rail     string
-	IntentID uuid.UUID
-	Amount   int64
-	Currency string
-	Kind     string
+	ID               uuid.UUID
+	Command          string // initiate, cancel, refund
+	Rail             string
+	IntentID         uuid.UUID
+	OriginalIntentID *uuid.UUID // refund only: the payment refunded
+	Amount           int64
+	Currency         string // initiate only
+	Kind             string // initiate only
+	AttemptCount     int
+	LastError        *string
+	CreatedAt        time.Time
 }
 
 func ErrIntentNotFound(id uuid.UUID) *errdefs.Error {
 	return errdefs.NotFoundf(codes.PaymentNotFound, "payment %s not found", id)
+}
+
+func ErrUnknownRail(rail string) *errdefs.Error {
+	return errdefs.Validationf(codes.UnknownRail, "unknown rail %q", rail)
 }
 
 func ErrKeyReused(key string) *errdefs.Error {

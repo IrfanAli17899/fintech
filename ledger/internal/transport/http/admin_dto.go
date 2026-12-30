@@ -38,12 +38,8 @@ func toVerifyBalancesResponse(ms []api.BalanceMismatch) verifyBalancesResponse {
 }
 
 type findingResponse struct {
-	Kind          string    `json:"kind"`
-	Reason        string    `json:"reason,omitempty"`
-	Rail          string    `json:"rail,omitempty"`
-	Ref           string    `json:"ref,omitempty"`
-	TransactionID uuid.UUID `json:"transaction_id"`
-	Detail        string    `json:"detail"`
+	Kind   string `json:"kind"`
+	Detail string `json:"detail"`
 }
 
 type trialBalanceLineResponse struct {
@@ -53,17 +49,16 @@ type trialBalanceLineResponse struct {
 }
 
 type reconciliationResponse struct {
-	At              time.Time                  `json:"at"`
-	Clean           bool                       `json:"clean"`
-	AttemptsChecked int                        `json:"attempts_checked"`
-	Counts          map[string]int             `json:"counts"`
-	Findings        []findingResponse          `json:"findings"`
-	TrialBalance    []trialBalanceLineResponse `json:"trial_balance"`
+	At           time.Time                  `json:"at"`
+	Clean        bool                       `json:"clean"`
+	Counts       map[string]int             `json:"counts"`
+	Findings     []findingResponse          `json:"findings"`
+	TrialBalance []trialBalanceLineResponse `json:"trial_balance"`
 }
 
 func toReconciliationResponse(r api.ReconciliationReport) reconciliationResponse {
 	out := reconciliationResponse{
-		At: r.At, Clean: len(r.Findings) == 0, AttemptsChecked: r.AttemptsChecked,
+		At: r.At, Clean: len(r.Findings) == 0,
 		Counts: map[string]int{}, Findings: make([]findingResponse, len(r.Findings)),
 		TrialBalance: make([]trialBalanceLineResponse, len(r.TrialBalance)),
 	}
@@ -71,15 +66,8 @@ func toReconciliationResponse(r api.ReconciliationReport) reconciliationResponse
 		out.TrialBalance[i] = trialBalanceLineResponse{Currency: l.Currency, AccountType: l.AccountType, sumsResponse: toSumsResponse(l.Sums)}
 	}
 	for i, f := range r.Findings {
-		key := f.Kind
-		if f.Reason != "" {
-			key += ":" + f.Reason
-		}
-		out.Counts[key]++
-		out.Findings[i] = findingResponse{
-			Kind: f.Kind, Reason: f.Reason, Rail: f.Rail, Ref: f.Ref,
-			TransactionID: f.TransactionID, Detail: f.Detail,
-		}
+		out.Counts[f.Kind]++
+		out.Findings[i] = findingResponse{Kind: f.Kind, Detail: f.Detail}
 	}
 	return out
 }

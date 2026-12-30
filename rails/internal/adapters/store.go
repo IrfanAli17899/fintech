@@ -43,10 +43,10 @@ func (s Store) initiate(ctx context.Context, a domain.Attempt, decided *domain.D
 }
 
 // locked runs fn with the attempt's row locked, inside one transaction.
-func (s Store) locked(ctx context.Context, transactionID uuid.UUID, fn func(a *domain.Attempt, r txRepos) error) error {
+func (s Store) locked(ctx context.Context, intentID uuid.UUID, fn func(a *domain.Attempt, r txRepos) error) error {
 	return s.tx.InTx(ctx, func(tx *sql.Tx) error {
 		r := s.bind(tx)
-		a, err := r.attempts.Lock(ctx, transactionID)
+		a, err := r.attempts.Lock(ctx, intentID)
 		if err != nil {
 			return err
 		}
@@ -58,7 +58,7 @@ func (s Store) bind(tx *sql.Tx) txRepos {
 	return txRepos{attempts: s.attempts.WithTx(tx), decisions: s.decisions.WithTx(tx)}
 }
 
-// decideFate records the attempt's settle or cancel decision for the ledger.
+// decideFate records the attempt's settle or cancel decision for payments.
 // Deciding the same fate again is a no-op; a different one is ErrWrongState.
 func (r txRepos) decideFate(ctx context.Context, a *domain.Attempt, kind domain.Kind, v domain.Verdict, reason *string) error {
 	switch a.State {

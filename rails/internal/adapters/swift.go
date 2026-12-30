@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/irfanali17899/fintech/ledger/ports"
+	"github.com/irfanali17899/fintech/payments/ports"
 	"github.com/irfanali17899/fintech/rails/internal/domain"
 )
 
@@ -28,7 +28,7 @@ func (s *SwiftRail) Properties() ports.RailProperties {
 
 func (s *SwiftRail) Initiate(ctx context.Context, req ports.RailInitiateRequest) error {
 	return s.store.initiate(ctx, domain.Attempt{
-		Ref: "SWIFT-" + req.TransactionID.String(), Rail: s.Name(), TransactionID: req.TransactionID,
+		Ref: "SWIFT-" + req.IntentID.String(), Rail: s.Name(), IntentID: req.IntentID,
 		Amount: req.Amount, Currency: req.Currency,
 	}, nil)
 }

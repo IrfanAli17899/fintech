@@ -62,6 +62,5 @@ type AccountEntry struct {
 	Kind          TransactionKind
 	Description   string
 	Status        TransactionStatus
-	Rail          string
 	ParentID      *uuid.UUID
 }

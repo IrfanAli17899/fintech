@@ -12,4 +12,5 @@ const (
 	InvalidAmount          = "INVALID_AMOUNT"
 	SameAccount            = "SAME_ACCOUNT"
 	PaymentNotFound        = "PAYMENT_NOT_FOUND"
+	UnknownRail            = "UNKNOWN_RAIL"
 )

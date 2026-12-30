@@ -40,16 +40,16 @@ func (s *Simulator) AddStatementLine(ctx context.Context, l domain.StatementLine
 }
 
 // Settle decides that a transfer settled. Idempotent once settled.
-func (s *Simulator) Settle(ctx context.Context, transactionID uuid.UUID) error {
-	return s.store.locked(ctx, transactionID, func(a *domain.Attempt, r txRepos) error {
+func (s *Simulator) Settle(ctx context.Context, intentID uuid.UUID) error {
+	return s.store.locked(ctx, intentID, func(a *domain.Attempt, r txRepos) error {
 		return r.decideFate(ctx, a, domain.KindSettle, domain.VerdictSettled, nil)
 	})
 }
 
 // Bounce decides that a transfer failed before settlement, on rails that
 // can bounce. Idempotent once bounced.
-func (s *Simulator) Bounce(ctx context.Context, transactionID uuid.UUID, reason string) error {
-	return s.store.locked(ctx, transactionID, func(a *domain.Attempt, r txRepos) error {
+func (s *Simulator) Bounce(ctx context.Context, intentID uuid.UUID, reason string) error {
+	return s.store.locked(ctx, intentID, func(a *domain.Attempt, r txRepos) error {
 		if !s.rails[a.Rail] {
 			return domain.ErrCannotBounce
 		}

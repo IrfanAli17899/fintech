@@ -96,11 +96,6 @@ func ErrTooManyEntries(n int) *errdefs.Error {
 	return errdefs.Validationf(codes.TooManyEntries, "a transaction has at most %d entries, got %d", MaxEntries, n)
 }
 
-func ErrPendingOnInstantRail(rail string) *errdefs.Error {
-	return errdefs.Validationf(codes.PendingOnInstantRail,
-		"rail %q settles instantly, so a transaction on it cannot be pending", rail)
-}
-
 func ErrInsufficientFunds(id uuid.UUID, available, requested int64) *errdefs.Error {
 	return errdefs.Validationf(codes.InsufficientFunds,
 		"account %s has %d available, %d requested", id, available, requested)
@@ -131,20 +126,6 @@ func ErrCaptureExceedsHold(id uuid.UUID, held, requested int64) *errdefs.Error {
 		"hold %s is for %d, capture of %d requested", id, held, requested)
 }
 
-func ErrUnknownRail(name string) *errdefs.Error {
-	return errdefs.Validationf(codes.UnknownRail, "rail %q is not available", name)
-}
-
-func ErrRailNotReversible(id uuid.UUID, rail string) *errdefs.Error {
-	return errdefs.Validationf(codes.RailNotReversible,
-		"transaction %s was sent via %s, which does not support reversal", id, rail)
-}
-
-func ErrRailManagedHold(id uuid.UUID, rail string) *errdefs.Error {
-	return errdefs.Validationf(codes.RailManagedHold,
-		"transaction %s is held by %s; only the rail can settle or cancel it", id, rail)
-}
-
 func ErrTransactionManaged(id uuid.UUID, by string) *errdefs.Error {
 	return errdefs.Conflictf(codes.TransactionManaged,
 		"transaction %s is managed by %s; change it through %s", id, by, by)
@@ -158,11 +139,6 @@ func ErrCallerRequired() *errdefs.Error {
 func ErrHoldPartiallyCaptured(id uuid.UUID) *errdefs.Error {
 	return errdefs.Conflictf(codes.HoldPartiallyCaptured,
 		"transaction %s has captures; finish it with a final capture, not a settle", id)
-}
-
-func ErrRailCannotCancel(id uuid.UUID, rail string) *errdefs.Error {
-	return errdefs.Validationf(codes.RailCannotCancel,
-		"transaction %s is pending on %s, which does not support cancellation; it will settle or bounce", id, rail)
 }
 
 func ErrDescriptionTooLong(n int) *errdefs.Error {

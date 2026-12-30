@@ -17,6 +17,7 @@ import (
 	"github.com/irfanali17899/fintech/payments/internal/application"
 	"github.com/irfanali17899/fintech/payments/internal/domain"
 	"github.com/irfanali17899/fintech/payments/internal/persistence"
+	"github.com/irfanali17899/fintech/payments/ports"
 	"github.com/irfanali17899/fintech/platform/database"
 	"github.com/irfanali17899/fintech/platform/errdefs"
 	"github.com/irfanali17899/fintech/rails"
@@ -58,18 +59,25 @@ type fixture struct {
 	ctx    context.Context
 	db     *database.DB
 	ledger ledgerapi.Ledger
+	reg    ports.RailRegistry
+	sim    rails.Simulator
 	svc    *application.Service
 }
 
 func setup(t *testing.T) fixture {
 	t.Helper()
 	db := connectTestDB(t)
-	l := ledger.New(db, rails.New(db).Registry()).API()
-	return fixture{ctx: context.Background(), db: db, ledger: l, svc: withLedger(db, l)}
+	m := rails.New(db)
+	f := fixture{ctx: context.Background(), db: db, ledger: ledger.New(db).API(), reg: m.Registry(), sim: m.Simulator()}
+	f.svc = f.with(t, f.ledger, f.reg)
+	return f
 }
 
-func withLedger(db *database.DB, l ledgerapi.Ledger) *application.Service {
-	return application.NewService(persistence.NewIntentRepo(db), l)
+// with builds a service over other parts, to put a fault between two steps.
+func (f fixture) with(t *testing.T, l ledgerapi.Ledger, reg ports.RailRegistry) *application.Service {
+	svc := application.NewService(persistence.NewIntentRepo(f.db), persistence.NewRailCommandRepo(f.db), l, reg)
+	t.Cleanup(func() { svc.Close() })
+	return svc
 }
 
 func must(t *testing.T, err error) {
@@ -247,7 +255,7 @@ func testCrashAroundHold(t *testing.T, afterCommit bool) {
 	f := setup(t)
 	clearing, ali := f.accounts(t)
 	in := topup(clearing, ali, 900)
-	svc := withLedger(f.db, &crashingLedger{Ledger: f.ledger, afterCommit: afterCommit})
+	svc := f.with(t, &crashingLedger{Ledger: f.ledger, afterCommit: afterCommit}, f.reg)
 
 	if _, _, err := svc.Create(f.ctx, in); !errors.Is(err, errCrash) {
 		t.Fatalf("want the crash, got %v", err)

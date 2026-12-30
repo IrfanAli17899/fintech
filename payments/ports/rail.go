@@ -1,6 +1,6 @@
-// Package ports holds the ledger's outbound contracts: what it needs from the
-// outside world. Implementers (the rails module) import this package; the
-// ledger's own internals use it; consumers of the ledger never need it.
+// Package ports holds payments' outbound contracts: what it needs from the
+// outside world. Implementers (the rails module) import this package;
+// payments' own internals use it; callers of payments never need it.
 package ports
 
 import (
@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// RailProperties declare how a rail behaves so the ledger can decide
+// RailProperties declare how a rail behaves so payments can decide
 // lifecycle without knowing which rail it is.
 type RailProperties struct {
 	Instant         bool // decides within seconds of Initiate
@@ -22,34 +22,34 @@ type RailProperties struct {
 }
 
 type RailInitiateRequest struct {
-	TransactionID uuid.UUID
-	Amount        int64
-	Currency      string
-	Kind          string
+	IntentID uuid.UUID
+	Amount   int64
+	Currency string
+	Kind     string
 }
 
 // ErrRailAlreadyDecided is returned (wrapped) by Cancel when the rail has
 // already settled or bounced the transfer, so it can no longer be withdrawn.
 var ErrRailAlreadyDecided = errors.New("rail has already decided this transfer")
 
-// Rail is the port the ledger uses to move money in or out of the outside
-// world. Calls are keyed by the ledger's transaction id and must be
-// idempotent: Initiate and Cancel on the id, Reverse on (id, key). A call
-// only asks; the rail answers later with a decision the ledger learns of
-// through RailRegistry.ClaimDue and acks with MarkApplied. A refusal the
-// rail can make (a refund above what settled, a currency it does not carry)
-// is a bounced decision, not an error: an error means "ask again later". A
-// rail never changes the ledger directly.
+// Rail is the port payments uses to move money in or out of the outside
+// world. Calls are keyed by the payment's intent id and must be idempotent:
+// Initiate and Cancel on the id, Reverse on (id, key). A call only asks; the
+// rail answers later with a decision payments learns of through
+// RailRegistry.ClaimDue and acks with MarkApplied. A refusal the rail can
+// make (a refund above what settled, a currency it does not carry) is a
+// bounced decision, not an error: an error means "ask again later". A rail
+// never sees a ledger id and never changes the ledger.
 type Rail interface {
 	Name() string
 	Properties() RailProperties
 	Initiate(ctx context.Context, req RailInitiateRequest) error
 	// Cancel withdraws a transfer before settlement. Wraps
 	// ErrRailAlreadyDecided when it has settled or bounced.
-	Cancel(ctx context.Context, transactionID uuid.UUID) error
+	Cancel(ctx context.Context, intentID uuid.UUID) error
 	// Reverse sends amount of a settled transfer back. Idempotent on key;
 	// several partial reversals may exist for one transfer.
-	Reverse(ctx context.Context, transactionID uuid.UUID, key string, amount int64) error
+	Reverse(ctx context.Context, intentID uuid.UUID, key string, amount int64) error
 }
 
 // OutcomeKind is what a rail decided about: the transfer itself, a
@@ -72,28 +72,28 @@ const (
 	DecisionCancelled Decision = "cancelled" // withdrawn before settlement
 )
 
-// Outcome is a rail decision the ledger must act on.
+// Outcome is a rail decision payments must act on.
 type Outcome struct {
-	Rail          string
-	Ref           string
-	Kind          OutcomeKind
-	Key           string
-	TransactionID uuid.UUID
-	Amount        int64
-	Decision      Decision
-	Reason        string
+	Rail     string
+	Ref      string
+	Kind     OutcomeKind
+	Key      string
+	IntentID uuid.UUID
+	Amount   int64
+	Decision Decision
+	Reason   string
 }
 
 // AttemptRecord is one attempt and every outcome recorded for it, as the rail
-// sees them; reconciliation compares it with the ledger.
+// sees them; reconciliation compares it with payments and the ledger.
 type AttemptRecord struct {
-	Rail          string
-	Ref           string
-	TransactionID uuid.UUID
-	Amount        int64
-	Currency      string
-	CreatedAt     time.Time
-	Outcomes      []OutcomeRecord
+	Rail      string
+	Ref       string
+	IntentID  uuid.UUID
+	Amount    int64
+	Currency  string
+	CreatedAt time.Time
+	Outcomes  []OutcomeRecord
 }
 
 type OutcomeRecord struct {
@@ -107,7 +107,7 @@ type OutcomeRecord struct {
 	UpdatedAt    time.Time
 }
 
-// RailRegistry resolves rails by name and hands the ledger the outcomes that
+// RailRegistry resolves rails by name and hands payments the outcomes that
 // need work.
 type RailRegistry interface {
 	Get(name string) (Rail, bool)
@@ -115,7 +115,7 @@ type RailRegistry interface {
 	// lease duration. Partitioned across concurrent callers while the lease
 	// holds; the caller must finish or give up before it expires.
 	ClaimDue(ctx context.Context, now time.Time, lease time.Duration, limit int) ([]Outcome, error)
-	// MarkApplied acks that the ledger acted on an outcome and releases its lease.
+	// MarkApplied acks that payments acted on an outcome and releases its lease.
 	MarkApplied(ctx context.Context, o Outcome) error
 	// RecordFailure counts a failed attempt to apply an outcome,
 	// backs it off and releases its lease so the backoff decides the retry.
@@ -135,15 +135,15 @@ type RailRegistry interface {
 // Reason is unmatched (the bank moved money no decision explains),
 // amount_mismatch, or missing (a settlement the bank never reported).
 type StatementBreak struct {
-	Reason        string
-	Rail          string
-	Ref           string
-	Kind          OutcomeKind
-	Key           string
-	TransactionID *uuid.UUID
-	RailAmount    int64
-	BankAmount    int64
-	Currency      string
+	Reason     string
+	Rail       string
+	Ref        string
+	Kind       OutcomeKind
+	Key        string
+	IntentID   *uuid.UUID
+	RailAmount int64
+	BankAmount int64
+	Currency   string
 }
 
 // Backlog is the outcome worker's queue: decisions not yet applied, and how

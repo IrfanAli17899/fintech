@@ -15,13 +15,13 @@ const (
 	AttemptCancelled AttemptState = "cancelled"
 )
 
-// Attempt is one movement of money through an external rail, as the ledger
+// Attempt is one movement of money through an external rail, as payments
 // asked for it. It never changes; State is derived from its decisions.
-// TransactionID is a correlation id only.
+// IntentID is a correlation id only.
 type Attempt struct {
 	Ref           string
 	Rail          string
-	TransactionID uuid.UUID
+	IntentID uuid.UUID
 	Amount        int64
 	Currency      string
 	State         AttemptState

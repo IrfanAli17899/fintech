@@ -23,21 +23,15 @@ type Ledger interface {
 	// by kind and by when entries were written.
 	History(ctx context.Context, accountID uuid.UUID, q HistoryQuery) (HistoryPage, error)
 
-	// Post records a balanced transaction. On any external rail it comes back
-	// pending; the rail is told after commit and settles or bounces it later.
+	// Post records a balanced transaction, posted now or held as pending.
 	Post(ctx context.Context, cmd PostTransaction) (Result, error)
-	// Reverse refunds all or part of a posted transaction. On a rail-backed
-	// transaction the refund comes back pending until the rail confirms it.
+	// Reverse refunds all or part of a posted transaction.
 	Reverse(ctx context.Context, cmd Reverse) (Result, error)
-	// Capture posts all or part of an internal hold; with Final it also
-	// releases the rest. Capturing more than is held returns
-	// codes.CaptureExceedsHold: charge the difference as a new Post. A hold a
-	// rail owns returns codes.RailManagedHold: the rail settles it.
+	// Capture posts all or part of a hold; with Final it also releases the
+	// rest. Capturing more than is held returns codes.CaptureExceedsHold:
+	// charge the difference as a new Post.
 	Capture(ctx context.Context, cmd Capture) (Result, error)
-	// Void releases a hold. On a rail-backed hold it queues a cancel and the
-	// hold comes back still pending until the rail decides: voided if the
-	// cancel won, settled if the rail had already settled it. A rail that
-	// cannot cancel returns codes.RailCannotCancel.
+	// Void releases a hold.
 	Void(ctx context.Context, cmd Void) (Result, error)
 	// Settle posts a pending transaction in place. A hold that already has
 	// captures returns codes.HoldPartiallyCaptured: finish it with a final
@@ -71,7 +65,7 @@ func CallerModule(ctx context.Context) string {
 type LedgerAdmin interface {
 	RebuildBalances(ctx context.Context) error
 	VerifyBalances(ctx context.Context) ([]BalanceMismatch, error)
-	// Reconcile compares every rail attempt with the ledger and reports
-	// disagreements. It never changes either side.
+	// Reconcile checks the ledger's own books: the trial balance and the
+	// balance cache. It never changes anything.
 	Reconcile(ctx context.Context) (ReconciliationReport, error)
 }

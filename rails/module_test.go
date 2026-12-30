@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/irfanali17899/fintech/ledger/ports"
+	"github.com/irfanali17899/fintech/payments/ports"
 	"github.com/irfanali17899/fintech/platform/database"
 	"github.com/irfanali17899/fintech/rails"
 )
@@ -44,7 +44,7 @@ func TestSimulatorRoutes(t *testing.T) {
 		r  ports.Rail
 		id uuid.UUID
 	}{{card, id}, {swift, wire}} {
-		if err := x.r.Initiate(ctx, ports.RailInitiateRequest{TransactionID: x.id, Amount: 100, Currency: "PKR", Kind: "topup"}); err != nil {
+		if err := x.r.Initiate(ctx, ports.RailInitiateRequest{IntentID: x.id, Amount: 100, Currency: "PKR", Kind: "topup"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -53,12 +53,12 @@ func TestSimulatorRoutes(t *testing.T) {
 		path, body string
 		want       int
 	}{
-		{"/admin/rails/transactions/" + uuid.NewString() + "/settle", "", http.StatusNotFound},
-		{"/admin/rails/transactions/" + id.String() + "/bounce", "{}", http.StatusConflict}, // cards do not bounce
-		{"/admin/rails/transactions/" + id.String() + "/settle", "", http.StatusNoContent},
-		{"/admin/rails/transactions/" + id.String() + "/settle", "", http.StatusNoContent}, // idempotent
-		{"/admin/rails/transactions/" + wire.String() + "/bounce", `{"reason":"account closed"}`, http.StatusNoContent},
-		{"/admin/rails/transactions/" + wire.String() + "/settle", "", http.StatusConflict}, // already decided
+		{"/admin/rails/payments/" + uuid.NewString() + "/settle", "", http.StatusNotFound},
+		{"/admin/rails/payments/" + id.String() + "/bounce", "{}", http.StatusConflict}, // cards do not bounce
+		{"/admin/rails/payments/" + id.String() + "/settle", "", http.StatusNoContent},
+		{"/admin/rails/payments/" + id.String() + "/settle", "", http.StatusNoContent}, // idempotent
+		{"/admin/rails/payments/" + wire.String() + "/bounce", `{"reason":"account closed"}`, http.StatusNoContent},
+		{"/admin/rails/payments/" + wire.String() + "/settle", "", http.StatusConflict}, // already decided
 		{"/admin/rails/card/statements", "", http.StatusCreated},
 		{"/admin/rails/pigeon/statements", "", http.StatusNotFound},
 		{"/admin/rails/card/statements/lines", `{"ref":"X","kind":"cancel","amount":1,"currency":"PKR"}`, http.StatusBadRequest},

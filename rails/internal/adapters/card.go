@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/irfanali17899/fintech/ledger/ports"
+	"github.com/irfanali17899/fintech/payments/ports"
 	"github.com/irfanali17899/fintech/rails/internal/domain"
 )
 
@@ -32,15 +32,15 @@ func (c *CardRail) Properties() ports.RailProperties {
 // Initiate records the authorization; it settles when the network says so.
 func (c *CardRail) Initiate(ctx context.Context, req ports.RailInitiateRequest) error {
 	return c.store.initiate(ctx, domain.Attempt{
-		Ref: "CARD-" + req.TransactionID.String(), Rail: c.Name(), TransactionID: req.TransactionID,
+		Ref: "CARD-" + req.IntentID.String(), Rail: c.Name(), IntentID: req.IntentID,
 		Amount: req.Amount, Currency: req.Currency,
 	}, nil)
 }
 
 // Cancel reverses the authorization before it settles. Idempotent once
 // cancelled.
-func (c *CardRail) Cancel(ctx context.Context, transactionID uuid.UUID) error {
-	return c.store.locked(ctx, transactionID, func(a *domain.Attempt, r txRepos) error {
+func (c *CardRail) Cancel(ctx context.Context, intentID uuid.UUID) error {
+	return c.store.locked(ctx, intentID, func(a *domain.Attempt, r txRepos) error {
 		err := r.decideFate(ctx, a, domain.KindCancel, domain.VerdictCancelled, nil)
 		if errors.Is(err, domain.ErrWrongState) {
 			return fmt.Errorf("cancel %s (%s): %w", a.Ref, a.State, ports.ErrRailAlreadyDecided)
@@ -51,9 +51,9 @@ func (c *CardRail) Cancel(ctx context.Context, transactionID uuid.UUID) error {
 
 // Reverse refunds part of a settled payment; idempotent on key. A refund the
 // network refuses (nothing settled, or more than what is left) is recorded as
-// a bounced refund for the ledger to apply.
-func (c *CardRail) Reverse(ctx context.Context, transactionID uuid.UUID, key string, amount int64) error {
-	return c.store.locked(ctx, transactionID, func(a *domain.Attempt, r txRepos) error {
+// a bounced refund for payments to apply.
+func (c *CardRail) Reverse(ctx context.Context, intentID uuid.UUID, key string, amount int64) error {
+	return c.store.locked(ctx, intentID, func(a *domain.Attempt, r txRepos) error {
 		d := domain.Decision{Ref: a.Ref, Kind: domain.KindRefund, Key: key, Amount: amount, Verdict: domain.VerdictSettled}
 		prior, err := r.decisions.Refund(ctx, a.Ref, key)
 		if err != nil {

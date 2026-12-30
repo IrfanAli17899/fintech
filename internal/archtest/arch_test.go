@@ -9,8 +9,8 @@ import (
 // may depend on the listed modules, through their contracts only. A new edge
 // is an architecture decision; record it there and here.
 var deps = map[string][]string{
-	"rails":    {"ledger"},
 	"payments": {"ledger"},
+	"rails":    {"payments"},
 }
 
 func TestRepoFollowsTheRules(t *testing.T) {

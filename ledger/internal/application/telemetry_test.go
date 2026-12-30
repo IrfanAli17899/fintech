@@ -15,9 +15,9 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
-	"github.com/irfanali17899/fintech/ledger/internal/application"
+	"github.com/irfanali17899/fintech/ledger/api"
+	"github.com/irfanali17899/fintech/ledger/internal/adapter"
 	"github.com/irfanali17899/fintech/ledger/internal/domain"
-	"github.com/irfanali17899/fintech/rails"
 )
 
 // The global OpenTelemetry providers hand instruments created before any
@@ -98,44 +98,33 @@ func TestLedgerTelemetry(t *testing.T) {
 		otel.SetTracerProvider(tracenoop.NewTracerProvider())
 	})
 
-	db := connectTestDB(t)
-	m := rails.New(db)
-	f := setupWith(t, db, m.Registry()) // built after the providers, so its instruments use them
-	f.sim = m.Simulator()
-	f.drain(t)
-
-	h := cardHold(t, f)
-	f.settle(t, h.ID)
-	kids, err := f.svc.Children(f.ctx, h.ID)
+	f := setup(t) // built after the providers, so its instruments use them
+	l := adapter.NewLedger(f.svc)
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	shop := f.account(t, domain.AccountLiability)
+	f.post(t, transfer(cash, ali, 1000, uuid.NewString()))
+	h := managedHold(t, f, l, ali, shop, 400, nil)
+	_, err := l.Capture(api.AsModule(f.ctx, "payments"), api.Capture{IdempotencyKey: uuid.NewString(), HoldID: h.ID, Final: true})
 	must(t, err)
-	_, _, err = f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: kids[0].ID, Amount: 1000, IdempotencyKey: uuid.NewString()})
+	_, err = f.svc.Reconcile(f.ctx, time.Now())
 	must(t, err)
-	f.relayAll(t, time.Now())
 
-	if ps := points(t, reader, "ledger.transactions"); !has(ps, map[string]string{"rail": "card", "status": string(domain.TransactionStatusPending), "relation": ""}) ||
-		!has(ps, map[string]string{"rail": "card", "relation": "reverses"}) {
+	ps := points(t, reader, "ledger.transactions")
+	if !has(ps, map[string]string{"managed_by": "", "status": string(domain.TransactionStatusPosted), "relation": ""}) ||
+		!has(ps, map[string]string{"managed_by": "payments", "status": string(domain.TransactionStatusPending), "relation": ""}) ||
+		!has(ps, map[string]string{"managed_by": "payments", "relation": "captures"}) {
 		t.Fatalf("ledger.transactions: %v", ps)
 	}
-	if ps := points(t, reader, "ledger.outcomes"); !has(ps, map[string]string{"rail": "card", "kind": "settle", "result": "settled"}) {
-		t.Fatalf("ledger.outcomes: %v", ps)
-	}
-	rd := points(t, reader, "ledger.rail.duration")
-	for _, op := range []string{"initiate", "refund"} {
-		if !has(rd, map[string]string{"rail": "card", "operation": op, "result": "ok"}) {
-			t.Fatalf("ledger.rail.duration has no card %s: %v", op, rd)
-		}
-	}
-	if ps := points(t, reader, "ledger.outcomes.backlog"); len(ps) != 1 {
-		t.Fatalf("backlog gauge should report unapplied decisions: %v", ps)
+	if ps := points(t, reader, "ledger.reconcile.findings"); len(ps) != 2 {
+		t.Fatalf("findings gauge should report both kinds: %v", ps)
 	}
 
 	names := map[string]bool{}
 	for _, s := range spans.Ended() {
 		names[s.Name()] = true
 	}
-	for _, want := range []string{"rail.initiate", "rail.refund", "outcome.apply", "outcomes.batch"} {
-		if !names[want] {
-			t.Fatalf("no %s span; got %v", want, names)
-		}
+	if !names["reconcile"] {
+		t.Fatalf("no reconcile span; got %v", names)
 	}
 }

@@ -69,14 +69,14 @@ func (l *Ledger) History(ctx context.Context, accountID uuid.UUID, q api.History
 		out.Entries[i] = api.AccountEntry{
 			Seq: e.Seq, Amount: e.Amount, Direction: string(e.Direction),
 			CreatedAt: e.CreatedAt, PostedAt: e.PostedAt, EffectiveAt: e.EffectiveAt, TransactionID: e.TransactionID,
-			Kind: string(e.Kind), Description: e.Description, Status: string(e.Status), Rail: e.Rail, ParentID: e.ParentID,
+			Kind: string(e.Kind), Description: e.Description, Status: string(e.Status), ParentID: e.ParentID,
 		}
 	}
 	return out, nil
 }
 
 func (l *Ledger) Post(ctx context.Context, cmd api.PostTransaction) (res api.Result, err error) {
-	ctx, span := traced(ctx, "Post", attribute.String("kind", cmd.Kind), attribute.String("rail", cmd.Rail))
+	ctx, span := traced(ctx, "Post", attribute.String("kind", cmd.Kind))
 	defer func() { end(span, resultish{res.Replayed}, err) }()
 	var managedBy string
 	if cmd.Managed {
@@ -92,7 +92,6 @@ func (l *Ledger) Post(ctx context.Context, cmd api.PostTransaction) (res api.Res
 		IdempotencyKey: cmd.IdempotencyKey,
 		Kind:           domain.TransactionKind(cmd.Kind),
 		Status:         domain.TransactionStatus(cmd.Status),
-		Rail:           cmd.Rail,
 		ManagedBy:      managedBy,
 		ExpiresAt:      cmd.ExpiresAt,
 		Entries:        entries,

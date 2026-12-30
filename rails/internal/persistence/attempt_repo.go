@@ -18,13 +18,13 @@ func NewAttemptRepo(db database.DBTX) *AttemptRepo    { return &AttemptRepo{db: 
 func (r *AttemptRepo) WithTx(tx *sql.Tx) *AttemptRepo { return &AttemptRepo{db: tx} }
 
 // the attempt's state is its fate decision, if it has one
-const attemptColumns = `a.ref, a.rail, a.transaction_id, a.amount, a.currency,
+const attemptColumns = `a.ref, a.rail, a.intent_id, a.amount, a.currency,
 	COALESCE((SELECT d.decision::text FROM rails.decisions d
 	          WHERE d.ref = a.ref AND d.kind IN ('settle', 'cancel')), 'initiated'),
 	a.created_at`
 
 func scanAttempt(row interface{ Scan(...any) error }, a *domain.Attempt) error {
-	return row.Scan(&a.Ref, &a.Rail, &a.TransactionID, &a.Amount, &a.Currency, &a.State, &a.CreatedAt)
+	return row.Scan(&a.Ref, &a.Rail, &a.IntentID, &a.Amount, &a.Currency, &a.State, &a.CreatedAt)
 }
 
 // Create inserts an attempt. A retry of the same request is a no-op, which
@@ -32,10 +32,10 @@ func scanAttempt(row interface{ Scan(...any) error }, a *domain.Attempt) error {
 // refused.
 func (r *AttemptRepo) Create(ctx context.Context, a domain.Attempt) error {
 	res, err := r.db.ExecContext(ctx, `
-		INSERT INTO rails.attempts (ref, rail, transaction_id, amount, currency)
+		INSERT INTO rails.attempts (ref, rail, intent_id, amount, currency)
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT DO NOTHING`,
-		a.Ref, a.Rail, a.TransactionID, a.Amount, a.Currency)
+		a.Ref, a.Rail, a.IntentID, a.Amount, a.Currency)
 	if err != nil {
 		return errdefs.Internalf(err, "create rail attempt")
 	}
@@ -45,23 +45,23 @@ func (r *AttemptRepo) Create(ctx context.Context, a domain.Attempt) error {
 	var same bool
 	err = r.db.QueryRowContext(ctx, `
 		SELECT ref = $1 AND rail = $2 AND amount = $4 AND currency = $5
-		FROM rails.attempts WHERE transaction_id = $3`, a.Ref, a.Rail, a.TransactionID, a.Amount, a.Currency).Scan(&same)
+		FROM rails.attempts WHERE intent_id = $3`, a.Ref, a.Rail, a.IntentID, a.Amount, a.Currency).Scan(&same)
 	if err != nil {
 		return errdefs.Internalf(err, "compare rail attempt")
 	}
 	if !same {
-		return fmt.Errorf("attempt for %s: %w", a.TransactionID, domain.ErrConflictingRetry)
+		return fmt.Errorf("attempt for %s: %w", a.IntentID, domain.ErrConflictingRetry)
 	}
 	return nil
 }
 
-// Lock loads the attempt for a ledger transaction and holds its row lock until
+// Lock loads the attempt for a payment and holds its row lock until
 // the transaction ends, so every decision about one attempt is serialised.
 // Tx-bound only.
-func (r *AttemptRepo) Lock(ctx context.Context, transactionID uuid.UUID) (*domain.Attempt, error) {
+func (r *AttemptRepo) Lock(ctx context.Context, intentID uuid.UUID) (*domain.Attempt, error) {
 	var a domain.Attempt
 	err := scanAttempt(r.db.QueryRowContext(ctx,
-		`SELECT `+attemptColumns+` FROM rails.attempts a WHERE a.transaction_id = $1 FOR UPDATE OF a`, transactionID), &a)
+		`SELECT `+attemptColumns+` FROM rails.attempts a WHERE a.intent_id = $1 FOR UPDATE OF a`, intentID), &a)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, domain.ErrAttemptNotFound
 	}

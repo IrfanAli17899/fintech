@@ -13,7 +13,6 @@ CREATE TYPE ledger.transaction_relation AS ENUM ('captures', 'reverses', 'settle
 CREATE TYPE ledger.owner_type AS ENUM ('customer', 'merchant', 'system');
 CREATE TYPE ledger.key_scope AS ENUM ('api', 'system');
 CREATE TYPE ledger.resource_type AS ENUM ('transaction');
-CREATE TYPE ledger.rail_command AS ENUM ('initiate', 'cancel', 'refund');
 
 CREATE TABLE ledger.accounts (
   id          UUID PRIMARY KEY DEFAULT uuidv7(),
@@ -34,8 +33,7 @@ CREATE TABLE ledger.transactions (
   parent_id     UUID REFERENCES ledger.transactions(id),
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   expires_at    TIMESTAMPTZ,               -- pending only: when an internal hold lapses
-  rail          TEXT NOT NULL DEFAULT 'internal' CHECK (rail <> ''), -- internal = never left the ledger
-  reason        TEXT,                      -- voids only: expired, bounced: ..., cancelled at rail
+  reason        TEXT,                      -- voids only: expired, or the managing module's words
   -- the module that runs this money's lifecycle; only it may capture, void,
   -- settle or reverse. NULL = any caller. Children carry their parent's
   managed_by    TEXT CHECK (managed_by <> ''),
@@ -63,7 +61,7 @@ CREATE UNIQUE INDEX transactions_seq_idx ON ledger.transactions(seq);
 -- what every read sees: money transactions with their derived status.
 -- posted_at is when it became posted; status_reason is why it was voided
 CREATE VIEW ledger.transactions_current AS
-SELECT t.id, t.kind, t.relation, t.parent_id, t.rail, t.managed_by, t.expires_at, t.created_at,
+SELECT t.id, t.kind, t.relation, t.parent_id, t.managed_by, t.expires_at, t.created_at,
   t.description, t.metadata, t.effective_at,
   (CASE
     WHEN NOT t.pending THEN 'posted'
@@ -199,31 +197,6 @@ CREATE TABLE ledger.idempotency_keys (
   PRIMARY KEY (scope, caller, key)
 );
 CREATE INDEX idempotency_keys_api_age_idx ON ledger.idempotency_keys(created_at) WHERE scope = 'api';
-
--- Rail commands, the ledger's outbox: what it has to tell a rail, written in the same
--- transaction as the money it is about, so a commit can never leave a rail
--- uninformed. The relay job sends each row through the Rail port with a
--- lease and backoff. Rows are work state, not ledger history.
-CREATE TABLE ledger.rail_commands (
-  id              UUID PRIMARY KEY DEFAULT uuidv7(),
-  command         ledger.rail_command NOT NULL,
-  rail            TEXT NOT NULL,
-  transaction_id  UUID NOT NULL REFERENCES ledger.transactions(id), -- initiate: the transfer; cancel: the hold; refund: the refund child
-  original_id     UUID REFERENCES ledger.transactions(id),           -- refund only: the transfer refunded
-  amount          BIGINT NOT NULL CHECK (amount > 0),
-  currency        CHAR(3),                                          -- initiate only
-  kind            TEXT,                                             -- initiate only
-  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-  sent_at         TIMESTAMPTZ,
-  claimed_until   TIMESTAMPTZ,
-  attempt_count   INT NOT NULL DEFAULT 0,
-  next_attempt_at TIMESTAMPTZ,
-  last_error      TEXT,
-  UNIQUE (command, transaction_id),
-  CONSTRAINT rail_commands_original_for_refunds CHECK ((command = 'refund') = (original_id IS NOT NULL)),
-  CONSTRAINT rail_commands_initiate_complete CHECK ((command = 'initiate') = (currency IS NOT NULL AND kind IS NOT NULL))
-);
-CREATE INDEX rail_commands_due_idx ON ledger.rail_commands(next_attempt_at NULLS FIRST, created_at) WHERE sent_at IS NULL;
 
 -- an internal hold whose expiry failed, so the expirer retries it later
 -- instead of stopping on it. Work state, not history: cleared once it expires

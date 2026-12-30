@@ -16,7 +16,6 @@ type Stores struct {
 	Entries      *EntryRepo
 	Balances     *BalanceRepo
 	Keys         *IdempotencyRepo
-	RailCommands *RailCommandRepo
 }
 
 func NewStores(db database.DBTX) Stores {
@@ -26,7 +25,6 @@ func NewStores(db database.DBTX) Stores {
 		Entries:      NewEntryRepo(db),
 		Balances:     NewBalanceRepo(db),
 		Keys:         NewIdempotencyRepo(db),
-		RailCommands: NewRailCommandRepo(db),
 	}
 }
 
@@ -37,7 +35,6 @@ func (s Stores) WithTx(tx *sql.Tx) Stores {
 		Entries:      s.Entries.WithTx(tx),
 		Balances:     s.Balances.WithTx(tx),
 		Keys:         s.Keys.WithTx(tx),
-		RailCommands: s.RailCommands.WithTx(tx),
 	}
 }
 

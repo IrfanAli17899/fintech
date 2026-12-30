@@ -20,7 +20,6 @@ import (
 	"github.com/irfanali17899/fintech/ledger/internal/application"
 	"github.com/irfanali17899/fintech/ledger/internal/domain"
 	"github.com/irfanali17899/fintech/ledger/internal/persistence"
-	"github.com/irfanali17899/fintech/ledger/ports"
 	"github.com/irfanali17899/fintech/platform/database"
 	"github.com/irfanali17899/fintech/platform/errdefs"
 	"github.com/irfanali17899/fintech/rails"
@@ -40,17 +39,17 @@ type fixture struct {
 	ctx context.Context
 	svc *application.Service
 	db  *database.DB
-	sim rails.Simulator // nil with a fake registry
-	reg ports.RailRegistry
 }
 
 func setup(t *testing.T) fixture {
 	t.Helper()
 	db := connectTestDB(t)
-	m := rails.New(db)
-	f := setupWith(t, db, m.Registry())
-	f.sim = m.Simulator()
-	return f
+	stores := persistence.NewStores(db)
+	return fixture{
+		db:  db,
+		ctx: context.Background(),
+		svc: application.NewService(persistence.NewUnitOfWork(db, stores), stores, application.DefaultPolicy),
+	}
 }
 
 var migrateOnce sync.Once
@@ -79,17 +78,6 @@ func connectTestDB(t *testing.T) *database.DB {
 		t.Fatalf("migrate: %v", merr)
 	}
 	return db
-}
-
-func setupWith(t *testing.T, db *database.DB, reg ports.RailRegistry) fixture {
-	t.Helper()
-	stores := persistence.NewStores(db)
-	return fixture{
-		db:  db,
-		ctx: context.Background(),
-		svc: application.NewService(persistence.NewUnitOfWork(db, stores), stores, reg, application.DefaultPolicy),
-		reg: reg,
-	}
 }
 
 func must(t *testing.T, err error) {
@@ -136,56 +124,6 @@ func (f fixture) verifyClean(t *testing.T) {
 	}
 }
 
-// relayAll sends every queued rail command due at `at`. Commands that fail
-// back off and stop the loop instead of spinning it.
-func (f fixture) relayAll(t *testing.T, at time.Time) application.RelayStats {
-	t.Helper()
-	var total application.RelayStats
-	for {
-		st, err := f.svc.RelayOutbox(f.ctx, at, 100)
-		must(t, err)
-		total.Claimed += st.Claimed
-		total.Sent += st.Sent
-		total.Failed += st.Failed
-		if st.Sent == 0 {
-			return total
-		}
-	}
-}
-
-// settle has the rail settle a rail-backed transaction, as its network's
-// webhook would, and applies the decision.
-func (f fixture) settle(t *testing.T, id uuid.UUID) {
-	t.Helper()
-	f.relayAll(t, time.Now())
-	must(t, f.sim.Settle(f.ctx, id))
-	f.applyAll(t, time.Now())
-}
-
-// applyAll sends queued rail commands, then runs the outcome worker until a
-// run applies nothing, as of `at`. Rows that keep failing back off and stop
-// the loop instead of spinning it.
-func (f fixture) applyAll(t *testing.T, at time.Time) application.OutcomeStats {
-	t.Helper()
-	f.relayAll(t, at)
-	var total application.OutcomeStats
-	for {
-		st, err := f.svc.ApplyOutcomes(f.ctx, at, 100)
-		must(t, err)
-		total.Claimed += st.Claimed
-		total.Settled += st.Settled
-		total.Bounced += st.Bounced
-		total.Cancelled += st.Cancelled
-		total.Refunded += st.Refunded
-		total.Refused += st.Refused
-		total.Failed += st.Failed
-		total.Diverged += st.Diverged
-		if st.Applied() == 0 {
-			return total
-		}
-	}
-}
-
 // expireAll expires every hold due at `at`, in batches, so holds earlier runs
 // left behind in the shared database cannot crowd out this test's own.
 func (f fixture) expireAll(t *testing.T, at time.Time) int {
@@ -199,13 +137,6 @@ func (f fixture) expireAll(t *testing.T, at time.Time) int {
 			return total
 		}
 	}
-}
-
-// drain applies everything earlier tests left due in the shared database, so
-// a test's counts cover only its own outcomes.
-func (f fixture) drain(t *testing.T) {
-	t.Helper()
-	f.applyAll(t, time.Now().Add(365*24*time.Hour))
 }
 
 func transfer(from, to uuid.UUID, amt int64, key string) domain.Transaction {
@@ -230,15 +161,6 @@ func holdExpiring(from, to uuid.UUID, amt int64, at time.Time) domain.Transactio
 	h := hold(from, to, amt, uuid.NewString())
 	h.ExpiresAt = &at
 	return h
-}
-
-func cardHold(t *testing.T, f fixture) *domain.Transaction {
-	t.Helper()
-	cash := f.account(t, domain.AccountAsset)
-	ali := f.account(t, domain.AccountLiability)
-	x := transfer(cash, ali, 5000, uuid.NewString())
-	x.Kind, x.Rail = kindTopup, "card"
-	return f.post(t, x)
 }
 
 // ---- story 2: posting ----
@@ -1115,19 +1037,6 @@ func TestExpireHolds_ConcurrentWorkersVoidEachOnce(t *testing.T) {
 	f.verifyClean(t)
 }
 
-func TestExpireHolds_LeavesRailBackedAlone(t *testing.T) {
-	f := setup(t)
-	h := cardHold(t, f)
-
-	_, err := f.svc.ExpireHolds(f.ctx, h.ExpiresAt.Add(time.Minute), 1000)
-	must(t, err)
-	got, err := f.svc.GetTransaction(f.ctx, h.ID)
-	must(t, err)
-	if got.Status != domain.TransactionStatusPending {
-		t.Fatalf("rail-backed hold expired by the clock: %s", got.Status)
-	}
-}
-
 // ---- managed transactions ----
 
 func managedHold(t *testing.T, f fixture, l api.Ledger, from, to uuid.UUID, amt int64, expires *time.Time) api.Transaction {
@@ -1318,580 +1227,8 @@ func TestKeys_EachCallerHasItsOwn(t *testing.T) {
 	f.verifyClean(t)
 }
 
-// ---- rails ----
-
-func TestPost_UnknownRail(t *testing.T) {
-	f := setup(t)
-	cash := f.account(t, domain.AccountAsset)
-	ali := f.account(t, domain.AccountLiability)
-
-	x := transfer(cash, ali, 100, uuid.NewString())
-	x.Rail = "carrier-pigeon"
-	_, _, err := f.svc.Post(f.ctx, x)
-	if !errdefs.Is(err, codes.UnknownRail) {
-		t.Fatalf("want UNKNOWN_RAIL, got %v", err)
-	}
-}
-
-// outboxRows counts the rail commands queued for a transaction.
-func (f fixture) outboxRows(t *testing.T, id uuid.UUID) (queued, sent int) {
-	t.Helper()
-	must(t, f.db.QueryRowContext(f.ctx, `
-		SELECT count(*), count(sent_at) FROM ledger.rail_commands WHERE transaction_id = $1`, id).Scan(&queued, &sent))
-	return
-}
-
-func TestPost_InternalRailIsImmediate(t *testing.T) {
-	f := setup(t)
-	cash := f.account(t, domain.AccountAsset)
-	ali := f.account(t, domain.AccountLiability)
-
-	got := f.post(t, transfer(cash, ali, 100, uuid.NewString()))
-	if got.Rail != domain.RailInternal || got.Status != domain.TransactionStatusPosted {
-		t.Fatalf("%+v", got)
-	}
-	if q, _ := f.outboxRows(t, got.ID); q != 0 {
-		t.Fatal("internal money never tells a rail")
-	}
-}
-
-func TestPost_RailBackedIsPendingAndTheRailIsToldAfterCommit(t *testing.T) {
-	calls := &railCalls{}
-	f := setupWith(t, connectTestDB(t), deferredFake(calls))
-	cash := f.account(t, domain.AccountAsset)
-	ali := f.account(t, domain.AccountLiability)
-
-	x := transfer(cash, ali, 100, uuid.NewString())
-	x.Kind, x.Rail = kindTopup, "fake"
-	got := f.post(t, x)
-
-	if got.Status != domain.TransactionStatusPending || got.ExpiresAt == nil {
-		t.Fatalf("%+v", got)
-	}
-	want := time.Now().Add(48*time.Hour + domain.SettlementGrace)
-	if d := got.ExpiresAt.Sub(want); d < -time.Minute || d > time.Minute {
-		t.Fatalf("expires_at = %v, want ≈ %v", got.ExpiresAt, want)
-	}
-	if calls.initiate != 0 {
-		t.Fatal("the rail is told by the relay, never inside the posting transaction")
-	}
-	if q, s := f.outboxRows(t, got.ID); q != 1 || s != 0 {
-		t.Fatalf("want one queued initiate, got %d queued %d sent", q, s)
-	}
-	f.relayAll(t, time.Now())
-	f.relayAll(t, time.Now())
-	if calls.initiate != 1 {
-		t.Fatalf("initiate calls = %d, want 1", calls.initiate)
-	}
-	if b := f.balance(t, ali); b.PendingIn != 100 || b.Posted != 0 {
-		t.Fatalf("ali: %+v", b)
-	}
-	f.verifyClean(t)
-}
-
-func TestRelay_RailFailureIsRetriedAfterBackoff(t *testing.T) {
-	calls := &railCalls{fail: 1}
-	f := setupWith(t, connectTestDB(t), deferredFake(calls))
-	cash := f.account(t, domain.AccountAsset)
-	ali := f.account(t, domain.AccountLiability)
-	x := transfer(cash, ali, 100, uuid.NewString())
-	x.Kind, x.Rail = kindTopup, "fake"
-	got := f.post(t, x)
-
-	if st := f.relayAll(t, time.Now()); st.Failed < 1 {
-		t.Fatalf("the first call fails: %+v", st)
-	}
-	if _, s := f.outboxRows(t, got.ID); s != 0 {
-		t.Fatal("a failed command is not sent")
-	}
-	f.relayAll(t, time.Now().Add(5*time.Minute))
-	if _, s := f.outboxRows(t, got.ID); s != 1 || calls.initiate != 2 {
-		t.Fatalf("after the backoff the relay sends it: sent %d, calls %d", s, calls.initiate)
-	}
-}
-
-func TestPost_RejectedPostNeverReachesRail(t *testing.T) {
-	calls := &railCalls{}
-	f := setupWith(t, connectTestDB(t), deferredFake(calls))
-	ali := f.account(t, domain.AccountLiability)
-	shop := f.account(t, domain.AccountLiability)
-
-	x := transfer(ali, shop, 100, uuid.NewString())
-	x.Rail = "fake"
-	_, _, err := f.svc.Post(f.ctx, x)
-	if !errdefs.Is(err, codes.InsufficientFunds) {
-		t.Fatalf("want INSUFFICIENT_FUNDS, got %v", err)
-	}
-	f.relayAll(t, time.Now())
-	if calls.initiate != 0 {
-		t.Fatal("a refused post never reaches the rail")
-	}
-}
-
-func TestPost_RaastSettlesByItsOwnDecisionAndIsFinal(t *testing.T) {
-	f := setup(t)
-	f.drain(t)
-	cash := f.account(t, domain.AccountAsset)
-	ali := f.account(t, domain.AccountLiability)
-
-	x := transfer(cash, ali, 100, uuid.NewString())
-	x.Kind, x.Rail = kindTopup, "raast"
-	got := f.post(t, x)
-	if got.Status != domain.TransactionStatusPending {
-		t.Fatalf("pending until the rail's decision is applied: %s", got.Status)
-	}
-	if st := f.applyAll(t, time.Now()); st.Settled != 1 || st.Diverged != 0 {
-		t.Fatalf("raast decides as it accepts: %+v", st)
-	}
-	if b := f.balance(t, ali); b.Posted != 100 || b.PendingIn != 0 {
-		t.Fatalf("ali: %+v", b)
-	}
-	kids, err := f.svc.Children(f.ctx, got.ID)
-	must(t, err)
-	_, _, err = f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: kids[0].ID, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, codes.RailNotReversible) {
-		t.Fatalf("want RAIL_NOT_REVERSIBLE, got %v", err)
-	}
-	f.verifyClean(t)
-}
-
-func TestPost_PendingOnInstantRailIsRefused(t *testing.T) {
-	f := setup(t)
-	cash := f.account(t, domain.AccountAsset)
-	ali := f.account(t, domain.AccountLiability)
-	x := hold(cash, ali, 100, uuid.NewString())
-	x.Kind, x.Rail = kindTopup, "raast"
-	if _, _, err := f.svc.Post(f.ctx, x); !errdefs.Is(err, codes.PendingOnInstantRail) {
-		t.Fatalf("want PENDING_ON_INSTANT_RAIL, got %v", err)
-	}
-	if b := f.balance(t, ali); b.PendingIn != 0 {
-		t.Fatalf("nothing may be reserved: %+v", b)
-	}
-}
-
-func TestPost_RTPRailBouncesAWrongCurrency(t *testing.T) {
-	f := setup(t)
-	f.drain(t)
-	usdCash, err := f.svc.CreateAccount(f.ctx, domain.Account{
-		OwnerType: domain.OwnerSystem, OwnerID: uuid.NewString(), Currency: "USD", Type: domain.AccountAsset,
-	})
-	must(t, err)
-	usdAli, err := f.svc.CreateAccount(f.ctx, domain.Account{
-		OwnerType: domain.OwnerCustomer, OwnerID: uuid.NewString(), Currency: "USD", Type: domain.AccountLiability,
-	})
-	must(t, err)
-
-	x := transfer(usdCash.ID, usdAli.ID, 100, uuid.NewString())
-	x.Kind, x.Rail = kindTopup, "raast"
-	h := f.post(t, x)
-	if st := f.applyAll(t, time.Now()); st.Bounced != 1 {
-		t.Fatalf("%+v", st)
-	}
-	got, err := f.svc.GetTransaction(f.ctx, h.ID)
-	must(t, err)
-	if got.Status != domain.TransactionStatusVoided || got.StatusReason == nil || *got.StatusReason != "bounced: raast only carries PKR" {
-		t.Fatalf("%+v", got)
-	}
-	f.verifyClean(t)
-}
-
-func TestPost_CardTopupLandsPending(t *testing.T) {
-	f := setup(t)
-	h := cardHold(t, f)
-	if h.Status != domain.TransactionStatusPending || h.ExpiresAt == nil {
-		t.Fatalf("%+v", h)
-	}
-	f.relayAll(t, time.Now())
-	var ref string
-	must(t, f.db.QueryRowContext(f.ctx, `SELECT ref FROM rails.attempts WHERE transaction_id = $1`, h.ID).Scan(&ref))
-	if !strings.HasPrefix(ref, "CARD-") {
-		t.Fatalf("ref %q", ref)
-	}
-	f.verifyClean(t)
-}
-
-func TestVoidAndCapture_RailManagedHold(t *testing.T) {
-	f := setup(t)
-	h := cardHold(t, f)
-
-	// capture is the rail's job
-	_, _, err := f.svc.Capture(f.ctx, application.CaptureCommand{HoldID: h.ID, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, codes.RailManagedHold) {
-		t.Fatalf("capture: want RAIL_MANAGED_HOLD, got %v", err)
-	}
-	// void queues the rail's cancel: the hold comes back still pending
-	v, _, err := f.svc.Void(f.ctx, application.VoidCommand{HoldID: h.ID, IdempotencyKey: uuid.NewString()})
-	must(t, err)
-	if v.Status != domain.TransactionStatusPending {
-		t.Fatalf("void must not resolve a rail hold directly: %s", v.Status)
-	}
-	var n int
-	must(t, f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM ledger.rail_commands WHERE command = 'cancel' AND transaction_id = $1`, h.ID).Scan(&n))
-	if n != 1 {
-		t.Fatalf("want a queued cancel, got %d", n)
-	}
-}
-
-// ---- outcomes ----
-
-func TestOutcomes_CardTopupSettles(t *testing.T) {
-	f := setup(t)
-	f.drain(t)
-	h := cardHold(t, f)
-	ali := h.Entries[1].AccountID
-
-	f.applyAll(t, time.Now())
-	if got, _ := f.svc.GetTransaction(f.ctx, h.ID); got.Status != domain.TransactionStatusPending {
-		t.Fatalf("nothing settles before the network says so: %s", got.Status)
-	}
-	f.settle(t, h.ID)
-	got, err := f.svc.GetTransaction(f.ctx, h.ID)
-	must(t, err)
-	if got.Status != domain.TransactionStatusVoided || got.Summary.Settlement != "settled_via_children" {
-		t.Fatalf("hold after settle = %s %s", got.Status, got.Summary.Settlement)
-	}
-	if b := f.balance(t, ali); b.Posted != 5000 || b.PendingIn != 0 || b.Available != 5000 {
-		t.Fatalf("ali: %+v", b)
-	}
-	f.verifyClean(t)
-}
-
-func swiftTopup(t *testing.T, f fixture, amount int64) (*domain.Transaction, uuid.UUID) {
-	t.Helper()
-	cash := f.account(t, domain.AccountAsset)
-	ali := f.account(t, domain.AccountLiability)
-	x := transfer(cash, ali, amount, uuid.NewString())
-	x.Kind, x.Rail = kindTopup, "swift"
-	return f.post(t, x), ali
-}
-
-func TestOutcomes_SwiftBounceVoidsWithReason(t *testing.T) {
-	f := setup(t)
-	f.drain(t)
-	h, ali := swiftTopup(t, f, 1000)
-	f.relayAll(t, time.Now())
-	must(t, f.sim.Bounce(f.ctx, h.ID, "beneficiary account closed"))
-
-	if st := f.applyAll(t, time.Now()); st.Bounced != 1 || st.Diverged != 0 {
-		t.Fatalf("%+v", st)
-	}
-	got, err := f.svc.GetTransaction(f.ctx, h.ID)
-	must(t, err)
-	if got.Status != domain.TransactionStatusVoided || got.StatusReason == nil || *got.StatusReason != "bounced: beneficiary account closed" {
-		t.Fatalf("%+v", got)
-	}
-	if b := f.balance(t, ali); b.PendingIn != 0 || b.Posted != 0 {
-		t.Fatalf("reservation not released: %+v", b)
-	}
-	f.verifyClean(t)
-}
-
-func TestOutcomes_SettledSwiftIsFinal(t *testing.T) {
-	f := setup(t)
-	h, ali := swiftTopup(t, f, 1000)
-	f.settle(t, h.ID)
-
-	if b := f.balance(t, ali); b.Posted != 1000 {
-		t.Fatalf("ali: %+v", b)
-	}
-	kids, err := f.svc.Children(f.ctx, h.ID)
-	must(t, err)
-	if len(kids) != 1 {
-		t.Fatalf("children = %d", len(kids))
-	}
-	_, _, err = f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: kids[0].ID, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, codes.RailNotReversible) {
-		t.Fatalf("want RAIL_NOT_REVERSIBLE, got %v", err)
-	}
-}
-
-func TestOutcomes_VoidOnCardHoldGoesThroughCancel(t *testing.T) {
-	f := setup(t)
-	f.drain(t)
-	h := cardHold(t, f)
-	ali := h.Entries[1].AccountID
-	f.relayAll(t, time.Now())
-
-	_, _, err := f.svc.Void(f.ctx, application.VoidCommand{HoldID: h.ID, IdempotencyKey: uuid.NewString()})
-	must(t, err)
-
-	st := f.applyAll(t, time.Now())
-	if st.Cancelled != 1 || st.Diverged != 0 {
-		t.Fatalf("%+v", st)
-	}
-	got, err := f.svc.GetTransaction(f.ctx, h.ID)
-	must(t, err)
-	if got.Status != domain.TransactionStatusVoided || got.StatusReason == nil || *got.StatusReason != "cancelled at rail" {
-		t.Fatalf("%+v", got)
-	}
-	if b := f.balance(t, ali); b.PendingIn != 0 || b.Posted != 0 {
-		t.Fatalf("ali: %+v", b)
-	}
-	if err := f.sim.Settle(f.ctx, h.ID); err == nil {
-		t.Fatal("a cancelled authorization never settles")
-	}
-	f.verifyClean(t)
-}
-
-func TestOutcomes_SwiftHoldCannotBeCancelled(t *testing.T) {
-	f := setup(t)
-	h, _ := swiftTopup(t, f, 1000)
-
-	cmd := application.VoidCommand{HoldID: h.ID, IdempotencyKey: uuid.NewString()}
-	for i := 0; i < 2; i++ {
-		// a spent key would replay the hold with no error on the second call
-		if _, _, err := f.svc.Void(f.ctx, cmd); !errdefs.Is(err, codes.RailCannotCancel) {
-			t.Fatalf("call %d: want RAIL_CANNOT_CANCEL, got %v", i+1, err)
-		}
-	}
-}
-
-func TestOutcomes_CardRefundsArePendingThenSettle(t *testing.T) {
-	f := setup(t)
-	f.drain(t)
-	settled, ali := settledCardPayment(t, f)
-
-	r1, _, err := f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: settled.ID, Amount: 3000, IdempotencyKey: uuid.NewString()})
-	must(t, err)
-	r2, _, err := f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: settled.ID, Amount: 1000, IdempotencyKey: uuid.NewString()})
-	must(t, err)
-	if r1.Status != domain.TransactionStatusPending || r2.Status != domain.TransactionStatusPending || r1.Rail != "card" {
-		t.Fatalf("rail refunds are pending on the original's rail: %+v %+v", r1, r2)
-	}
-	if b := f.balance(t, ali); b.Posted != 5000 || b.PendingOut != 4000 || b.Available != 1000 {
-		t.Fatalf("ali while refunds pending: %+v", b)
-	}
-	// pending refunds already count: a third that would exceed is rejected
-	_, _, err = f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: settled.ID, Amount: 1500, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, codes.ReversalExceedsOriginal) {
-		t.Fatalf("want REVERSAL_EXCEEDS_ORIGINAL, got %v", err)
-	}
-
-	st := f.applyAll(t, time.Now())
-	if st.Refunded != 2 || st.Diverged != 0 {
-		t.Fatalf("%+v", st)
-	}
-	if b := f.balance(t, ali); b.Posted != 1000 || b.PendingOut != 0 || b.Available != 1000 {
-		t.Fatalf("ali after refunds: %+v", b)
-	}
-	f.verifyClean(t)
-}
-
-func TestOutcomes_RefundTheRailRefusesIsVoided(t *testing.T) {
-	f := setup(t)
-	f.drain(t)
-	settled, ali := settledCardPayment(t, f)
-	// the network already refunded 4500 some other way, so it refuses ours
-	_, err := f.db.ExecContext(f.ctx, `
-		INSERT INTO rails.decisions (ref, kind, key, amount, decision)
-		SELECT ref, 'refund', 'outside', 4500, 'settled' FROM rails.attempts WHERE transaction_id = $1`, *settled.ParentID)
-	must(t, err)
-
-	r, _, err := f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: settled.ID, Amount: 1000, IdempotencyKey: uuid.NewString()})
-	must(t, err)
-	if st := f.applyAll(t, time.Now()); st.Refused != 1 {
-		t.Fatalf("%+v", st)
-	}
-	got, err := f.svc.GetTransaction(f.ctx, r.ID)
-	must(t, err)
-	if got.Status != domain.TransactionStatusVoided || got.StatusReason == nil || !strings.HasPrefix(*got.StatusReason, "refund refused: ") {
-		t.Fatalf("%+v", got)
-	}
-	if b := f.balance(t, ali); b.Posted != 5000 || b.PendingOut != 0 {
-		t.Fatalf("the reservation is released: %+v", b)
-	}
-	f.verifyClean(t)
-}
-
-func TestOutcomes_CrashBetweenApplyAndAckIsAReplay(t *testing.T) {
-	f := setup(t)
-	f.drain(t)
-	h := cardHold(t, f)
-	ali := h.Entries[1].AccountID
-	f.relayAll(t, time.Now())
-	must(t, f.sim.Settle(f.ctx, h.ID))
-
-	// the worker applied the decision, then crashed before acking it
-	_, _, err := f.svc.SettleRail(f.ctx, h.ID)
-	must(t, err)
-
-	if st := f.applyAll(t, time.Now()); st.Settled != 1 || st.Diverged != 0 {
-		t.Fatalf("the redelivered decision is a replay: %+v", st)
-	}
-	if b := f.balance(t, ali); b.Posted != 5000 || b.PendingIn != 0 {
-		t.Fatalf("money moved once: %+v", b)
-	}
-	f.verifyClean(t)
-}
-
-func TestOutcomes_TwoWorkersApplyEachOnce(t *testing.T) {
-	f := setup(t)
-	f.drain(t)
-	cash := f.account(t, domain.AccountAsset)
-	const n = 20
-	ids := make([]uuid.UUID, n)
-	for i := range ids {
-		w := f.account(t, domain.AccountLiability)
-		x := transfer(cash, w, 100, uuid.NewString())
-		x.Kind, x.Rail = kindTopup, "card"
-		ids[i] = f.post(t, x).ID
-	}
-	f.relayAll(t, time.Now())
-	for _, id := range ids {
-		must(t, f.sim.Settle(f.ctx, id))
-	}
-
-	var wg sync.WaitGroup
-	var diverged atomic.Int64
-	for i := 0; i < 2; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				st, err := f.svc.ApplyOutcomes(f.ctx, time.Now(), 5)
-				if err != nil {
-					t.Errorf("apply: %v", err)
-					return
-				}
-				diverged.Add(int64(st.Diverged))
-				if st.Claimed == 0 {
-					return
-				}
-			}
-		}()
-	}
-	wg.Wait()
-	if diverged.Load() != 0 {
-		t.Fatalf("divergence under two workers: %d", diverged.Load())
-	}
-	for _, id := range ids {
-		got, err := f.svc.GetTransaction(f.ctx, id)
-		must(t, err)
-		if got.Status != domain.TransactionStatusVoided || got.Summary.Settlement != "settled_via_children" {
-			t.Fatalf("hold %s not settled", id)
-		}
-	}
-	f.verifyClean(t)
-}
-
-func TestOutcomes_CancelLosingToSettlementSettles(t *testing.T) {
-	f := setup(t)
-	f.drain(t)
-	h := cardHold(t, f)
-	f.relayAll(t, time.Now())
-	must(t, f.sim.Settle(f.ctx, h.ID))
-
-	v, _, err := f.svc.Void(f.ctx, application.VoidCommand{HoldID: h.ID, IdempotencyKey: uuid.NewString()})
-	must(t, err)
-	if v.Status != domain.TransactionStatusPending {
-		t.Fatalf("%s", v.Status)
-	}
-	if st := f.applyAll(t, time.Now()); st.Settled != 1 || st.Cancelled != 0 || st.Diverged != 0 {
-		t.Fatalf("the settlement wins: %+v", st)
-	}
-	if _, s := f.outboxRows(t, h.ID); s != 2 {
-		t.Fatalf("initiate and cancel both sent, got %d", s)
-	}
-	f.verifyClean(t)
-}
-
-func TestVoidAndReverse_ReplaysQueueOneCommand(t *testing.T) {
-	f := setup(t)
-	f.drain(t)
-	h := cardHold(t, f)
-	void := application.VoidCommand{HoldID: h.ID, IdempotencyKey: uuid.NewString()}
-	_, _, err := f.svc.Void(f.ctx, void)
-	must(t, err)
-	_, replayed, err := f.svc.Void(f.ctx, void)
-	must(t, err)
-	if q, _ := f.outboxRows(t, h.ID); !replayed || q != 2 {
-		t.Fatalf("replayed=%v rows=%d: want the initiate and one cancel", replayed, q)
-	}
-
-	settled, _ := settledCardPayment(t, f)
-	rev := application.ReverseCommand{Kind: string(kindRefund), OriginalID: settled.ID, Amount: 100, IdempotencyKey: uuid.NewString()}
-	r, _, err := f.svc.Reverse(f.ctx, rev)
-	must(t, err)
-	_, replayed, err = f.svc.Reverse(f.ctx, rev)
-	must(t, err)
-	if q, _ := f.outboxRows(t, r.ID); !replayed || q != 1 {
-		t.Fatalf("replayed=%v rows=%d: want one refund", replayed, q)
-	}
-}
-
-// ---- refund settlement ----
-
-// settledCardPayment returns the posted capture child of a settled card topup
-// and the liability account it credited.
-func settledCardPayment(t *testing.T, f fixture) (*domain.Transaction, uuid.UUID) {
-	t.Helper()
-	h := cardHold(t, f)
-	f.settle(t, h.ID)
-	kids, err := f.svc.Children(f.ctx, h.ID)
-	must(t, err)
-	if len(kids) != 1 {
-		t.Fatalf("children = %d", len(kids))
-	}
-	return &kids[0], h.Entries[1].AccountID
-}
-
-func TestRefund_SettlesInPlace(t *testing.T) {
-	f := setup(t)
-	f.drain(t)
-	settled, _ := settledCardPayment(t, f)
-
-	r, _, err := f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: settled.ID, Amount: 2000, IdempotencyKey: uuid.NewString()})
-	must(t, err)
-	if st := f.applyAll(t, time.Now()); st.Refunded != 1 || st.Diverged != 0 {
-		t.Fatalf("%+v", st)
-	}
-
-	got, err := f.svc.GetTransaction(f.ctx, r.ID)
-	must(t, err)
-	if got.Status != domain.TransactionStatusPosted || got.PostedAt == nil {
-		t.Fatalf("refund child must post: %+v", got)
-	}
-	f.verifyClean(t)
-}
-
-func TestRefund_SettledRefundsKeepCounting(t *testing.T) {
-	f := setup(t)
-	f.drain(t)
-	settled, ali := settledCardPayment(t, f)
-
-	_, _, err := f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: settled.ID, Amount: 4000, IdempotencyKey: uuid.NewString()})
-	must(t, err)
-	f.applyAll(t, time.Now())
-
-	// enough money that only the refund limit, not funds, can stop the next one
-	cash := f.account(t, domain.AccountAsset)
-	f.post(t, transfer(cash, ali, 10000, uuid.NewString()))
-
-	_, _, err = f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: settled.ID, Amount: 1001, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, codes.ReversalExceedsOriginal) {
-		t.Fatalf("5000 settled, 4000 refunded: 1001 more must be rejected, got %v", err)
-	}
-	_, _, err = f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: settled.ID, IdempotencyKey: uuid.NewString()})
-	must(t, err) // the remaining 1000 is still refundable
-	f.verifyClean(t)
-}
-
-func TestVoid_PendingRefundChildCannotBeCancelled(t *testing.T) {
-	f := setup(t)
-	f.drain(t)
-	settled, _ := settledCardPayment(t, f)
-
-	r, _, err := f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: settled.ID, Amount: 500, IdempotencyKey: uuid.NewString()})
-	must(t, err)
-	_, _, err = f.svc.Void(f.ctx, application.VoidCommand{HoldID: r.ID, IdempotencyKey: uuid.NewString()})
-	if !errdefs.Is(err, codes.RailCannotCancel) {
-		t.Fatalf("want RAIL_CANNOT_CANCEL, got %v", err)
-	}
-}
-
 func TestSummary_SettlementLabels(t *testing.T) {
 	f := setup(t)
-	f.drain(t)
 	cash := f.account(t, domain.AccountAsset)
 	ali := f.account(t, domain.AccountLiability)
 	shop := f.account(t, domain.AccountLiability)
@@ -1904,14 +1241,15 @@ func TestSummary_SettlementLabels(t *testing.T) {
 		return got.Summary.Settlement
 	}
 
-	card := cardHold(t, f)
-	f.settle(t, card.ID)
-	if l := label(card.ID); l != "settled_via_children" {
-		t.Fatalf("settled card hold: %s", l)
+	full := f.post(t, hold(ali, shop, 400, uuid.NewString()))
+	_, _, err := f.svc.Capture(f.ctx, application.CaptureCommand{HoldID: full.ID, IdempotencyKey: uuid.NewString()})
+	must(t, err)
+	if l := label(full.ID); l != "settled_via_children" {
+		t.Fatalf("fully captured hold: %s", l)
 	}
 
 	partial := f.post(t, hold(ali, shop, 500, uuid.NewString()))
-	_, _, err := f.svc.Capture(f.ctx, application.CaptureCommand{HoldID: partial.ID, Amount: 300, IdempotencyKey: uuid.NewString()})
+	_, _, err = f.svc.Capture(f.ctx, application.CaptureCommand{HoldID: partial.ID, Amount: 300, IdempotencyKey: uuid.NewString()})
 	must(t, err)
 	_, _, err = f.svc.Void(f.ctx, application.VoidCommand{HoldID: partial.ID, IdempotencyKey: uuid.NewString()})
 	must(t, err)
@@ -1947,189 +1285,6 @@ func TestHistory_CarriesPostedAt(t *testing.T) {
 	pending, posted := h.Entries[0], h.Entries[1] // newest first
 	if pending.PostedAt != nil || posted.PostedAt == nil {
 		t.Fatalf("pending posted_at=%v, posted posted_at=%v", pending.PostedAt, posted.PostedAt)
-	}
-}
-
-// ---- reconciliation ----
-
-// reconcileLater runs reconciliation an hour ahead, past the grace window, and
-// returns the findings that touch id.
-func (f fixture) reconcileLater(t *testing.T, id uuid.UUID) []domain.Finding {
-	t.Helper()
-	rep, err := f.svc.Reconcile(f.ctx, time.Now().Add(time.Hour))
-	must(t, err)
-	var out []domain.Finding
-	for _, x := range rep.Findings {
-		if x.Kind == domain.FindingTrialBalance {
-			t.Fatalf("trial balance does not hold: %s", x.Detail)
-		}
-		if x.TransactionID == id {
-			out = append(out, x)
-		}
-	}
-	return out
-}
-
-func hasFinding(fs []domain.Finding, kind domain.FindingKind, reason string) bool {
-	for _, x := range fs {
-		if x.Kind == kind && x.Reason == reason {
-			return true
-		}
-	}
-	return false
-}
-
-func TestReconcile_OrphanAttempt(t *testing.T) {
-	f := setup(t)
-	rail, _ := f.reg.Get("card")
-	id := uuid.New()
-	must(t, rail.Initiate(f.ctx, ports.RailInitiateRequest{TransactionID: id, Amount: 700, Currency: "PKR", Kind: "topup"}))
-
-	rep, err := f.svc.Reconcile(f.ctx, time.Now())
-	must(t, err)
-	for _, x := range rep.Findings {
-		if x.TransactionID == id {
-			t.Fatalf("an attempt inside the grace window may be a post in flight: %+v", x)
-		}
-	}
-	if fs := f.reconcileLater(t, id); !hasFinding(fs, domain.FindingOrphanAttempt, "") {
-		t.Fatalf("want orphan_attempt, got %+v", fs)
-	}
-}
-
-func TestReconcile_VoidedButLive(t *testing.T) {
-	f := setup(t)
-	h := cardHold(t, f)
-	f.relayAll(t, time.Now())
-	// a void the rail never heard of: the ledger lets go, the rail does not
-	_, _, err := f.svc.Void(f.ctx, application.VoidCommand{HoldID: h.ID, IdempotencyKey: uuid.NewString(), System: true})
-	must(t, err)
-
-	if fs := f.reconcileLater(t, h.ID); !hasFinding(fs, domain.FindingDivergence, domain.ReasonVoidedButLive) {
-		t.Fatalf("want voided_but_live, got %+v", fs)
-	}
-}
-
-func TestReconcile_SettledNotCredited(t *testing.T) {
-	f := setup(t)
-	h := cardHold(t, f)
-	f.relayAll(t, time.Now())
-	must(t, f.sim.Settle(f.ctx, h.ID))
-	_, _, err := f.svc.Void(f.ctx, application.VoidCommand{HoldID: h.ID, IdempotencyKey: uuid.NewString(), System: true})
-	must(t, err)
-
-	fs := f.reconcileLater(t, h.ID)
-	if !hasFinding(fs, domain.FindingDivergence, domain.ReasonSettledNotCredited) || !hasFinding(fs, domain.FindingUnapplied, "") {
-		t.Fatalf("want settled_not_credited and unapplied, got %+v", fs)
-	}
-}
-
-func TestReconcile_UnappliedOnlyPastGrace(t *testing.T) {
-	f := setup(t)
-	h := cardHold(t, f)
-	f.relayAll(t, time.Now())
-	must(t, f.sim.Settle(f.ctx, h.ID)) // decided, worker not yet run
-
-	rep, err := f.svc.Reconcile(f.ctx, time.Now())
-	must(t, err)
-	for _, x := range rep.Findings {
-		if x.TransactionID == h.ID {
-			t.Fatalf("a fresh decision is in flight, not a finding: %+v", x)
-		}
-	}
-	fs := f.reconcileLater(t, h.ID)
-	if !hasFinding(fs, domain.FindingUnapplied, "") || len(fs) != 1 {
-		t.Fatalf("want only unapplied, got %+v", fs)
-	}
-}
-
-func TestReconcile_Stuck(t *testing.T) {
-	f := setup(t)
-	h := cardHold(t, f)
-	f.relayAll(t, time.Now())
-	must(t, f.sim.Settle(f.ctx, h.ID))
-	o := ports.Outcome{Rail: "card", Ref: "CARD-" + h.ID.String(), Kind: ports.OutcomeSettle}
-	for i := 0; i < 10; i++ {
-		must(t, f.reg.RecordFailure(f.ctx, o, errors.New("ledger down")))
-	}
-	if fs := f.reconcileLater(t, h.ID); !hasFinding(fs, domain.FindingStuck, "") {
-		t.Fatalf("want stuck, got %+v", fs)
-	}
-}
-
-func TestReconcile_StuckRailCommand(t *testing.T) {
-	calls := &railCalls{fail: 1000}
-	f := setupWith(t, connectTestDB(t), deferredFake(calls))
-	cash := f.account(t, domain.AccountAsset)
-	ali := f.account(t, domain.AccountLiability)
-	x := transfer(cash, ali, 100, uuid.NewString())
-	x.Kind, x.Rail = kindTopup, "fake"
-	h := f.post(t, x)
-	for i := 1; i <= 10; i++ {
-		f.relayAll(t, time.Now().Add(time.Duration(i)*2*time.Hour))
-	}
-	if fs := f.reconcileLater(t, h.ID); !hasFinding(fs, domain.FindingStuck, "") {
-		t.Fatalf("want stuck, got %+v", fs)
-	}
-}
-
-func TestReconcile_RefundNeverSent(t *testing.T) {
-	f := setup(t)
-	f.drain(t)
-	settled, _ := settledCardPayment(t, f)
-	// queued, but the relay never ran
-	child, _, err := f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: settled.ID, Amount: 100, IdempotencyKey: uuid.NewString()})
-	must(t, err)
-	if fs := f.reconcileLater(t, child.ID); !hasFinding(fs, domain.FindingDivergence, domain.ReasonRefundNeverSent) {
-		t.Fatalf("want refund_never_sent, got %+v", fs)
-	}
-	f.relayAll(t, time.Now())
-}
-
-func TestReconcile_AmountAndCurrencyMismatch(t *testing.T) {
-	f := setup(t)
-	cash := f.account(t, domain.AccountAsset)
-	ali := f.account(t, domain.AccountLiability)
-	posted := f.post(t, transfer(cash, ali, 100, uuid.NewString()))
-	// a rail record of it that disagrees on both
-	_, err := f.db.ExecContext(f.ctx, `
-		INSERT INTO rails.attempts (ref, rail, transaction_id, amount, currency) VALUES ($1, 'card', $2, 101, 'USD')`,
-		"X-"+posted.ID.String(), posted.ID)
-	must(t, err)
-	fs := f.reconcileLater(t, posted.ID)
-	if !hasFinding(fs, domain.FindingDivergence, domain.ReasonAmountMismatch) || !hasFinding(fs, domain.FindingDivergence, domain.ReasonCurrencyMismatch) {
-		t.Fatalf("want amount_mismatch and currency_mismatch, got %+v", fs)
-	}
-}
-
-func TestReconcile_HealthyFlowsReportNothing(t *testing.T) {
-	f := setup(t)
-	f.drain(t)
-
-	settled, _ := settledCardPayment(t, f)
-	refund, _, err := f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: settled.ID, Amount: 1500, IdempotencyKey: uuid.NewString()})
-	must(t, err)
-
-	cancelled := cardHold(t, f)
-	_, _, err = f.svc.Void(f.ctx, application.VoidCommand{HoldID: cancelled.ID, IdempotencyKey: uuid.NewString()})
-	must(t, err)
-
-	bounced, _ := swiftTopup(t, f, 1000)
-	f.relayAll(t, time.Now())
-	must(t, f.sim.Bounce(f.ctx, bounced.ID, "account closed"))
-
-	cash := f.account(t, domain.AccountAsset)
-	ali := f.account(t, domain.AccountLiability)
-	y := transfer(cash, ali, 300, uuid.NewString())
-	y.Kind, y.Rail = kindTopup, "raast"
-	instant := f.post(t, y)
-
-	f.applyAll(t, time.Now())
-
-	for _, id := range []uuid.UUID{*settled.ParentID, refund.ID, cancelled.ID, bounced.ID, instant.ID} {
-		if fs := f.reconcileLater(t, id); len(fs) != 0 {
-			t.Fatalf("healthy flow reported: %+v", fs)
-		}
 	}
 }
 
@@ -2345,13 +1500,13 @@ func TestDatabaseBackstops(t *testing.T) {
 	refused("a negative balance", "balances_non_negative",
 		fmt.Sprintf(`UPDATE ledger.balances SET pending_debits = -1 WHERE account_id = '%s'`, ali))
 	refused("an unkeyed refund at the rail", "decisions_key_matches_kind",
-		`INSERT INTO rails.attempts (ref, rail, transaction_id, amount, currency) VALUES ('probe', 'card', gen_random_uuid(), 1, 'PKR')`,
+		`INSERT INTO rails.attempts (ref, rail, intent_id, amount, currency) VALUES ('probe', 'card', gen_random_uuid(), 1, 'PKR')`,
 		`INSERT INTO rails.decisions (ref, kind, amount, decision) VALUES ('probe', 'refund', 1, 'settled')`)
 	refused("two fates for one transfer", "decisions_one_fate_idx",
-		`INSERT INTO rails.attempts (ref, rail, transaction_id, amount, currency) VALUES ('probe2', 'card', gen_random_uuid(), 1, 'PKR')`,
+		`INSERT INTO rails.attempts (ref, rail, intent_id, amount, currency) VALUES ('probe2', 'card', gen_random_uuid(), 1, 'PKR')`,
 		`INSERT INTO rails.decisions (ref, kind, amount, decision) VALUES ('probe2', 'settle', 1, 'settled'), ('probe2', 'cancel', 1, 'cancelled')`)
 	refused("a zero rail attempt", "attempts_amount_check",
-		`INSERT INTO rails.attempts (ref, rail, transaction_id, amount, currency) VALUES ('probe0', 'card', gen_random_uuid(), 0, 'PKR')`)
+		`INSERT INTO rails.attempts (ref, rail, intent_id, amount, currency) VALUES ('probe0', 'card', gen_random_uuid(), 0, 'PKR')`)
 	f.verifyClean(t)
 }
 
@@ -2421,9 +1576,9 @@ func TestKeyReusedWithADifferentRequestIsRefused(t *testing.T) {
 		t.Fatalf("different description: want IDEMPOTENCY_KEY_REUSED, got %v", err)
 	}
 	other := transfer(cash, ali, 100, key)
-	other.Rail = "card" // same money, different rail: a different request
+	other.ManagedBy = "payments" // same money, handed to a module: a different request
 	if _, _, err := f.svc.Post(f.ctx, other); !errdefs.Is(err, codes.IdempotencyKeyReused) {
-		t.Fatalf("different rail: want IDEMPOTENCY_KEY_REUSED, got %v", err)
+		t.Fatalf("different manager: want IDEMPOTENCY_KEY_REUSED, got %v", err)
 	}
 	if _, replayed, err := f.svc.Post(f.ctx, transfer(cash, ali, 100, key)); err != nil || !replayed {
 		t.Fatalf("the same request must still replay: replayed=%v err=%v", replayed, err)
@@ -2667,7 +1822,6 @@ func (f fixture) advanceAll(t *testing.T) {
 
 func TestCheckpoint_FoldsClosesAcrossTheWatermark(t *testing.T) {
 	f := setup(t)
-	f.drain(t)
 	cash := f.account(t, domain.AccountAsset)
 	ali := f.account(t, domain.AccountLiability)
 	shop := f.account(t, domain.AccountLiability)
@@ -2676,7 +1830,9 @@ func TestCheckpoint_FoldsClosesAcrossTheWatermark(t *testing.T) {
 	captured := f.post(t, hold(ali, shop, 700, uuid.NewString()))
 	_, _, err := f.svc.Capture(f.ctx, application.CaptureCommand{HoldID: captured.ID, Amount: 300, IdempotencyKey: uuid.NewString()})
 	must(t, err)
-	card := cardHold(t, f)
+	l := adapter.NewLedger(f.svc)
+	pay := api.AsModule(f.ctx, "payments")
+	inPlace := managedHold(t, f, l, ali, shop, 900, nil)
 	f.advanceAll(t)
 	if n := f.checkpointOff(t); n != 0 {
 		t.Fatalf("%d accounts off after the first advance", n)
@@ -2688,9 +1844,7 @@ func TestCheckpoint_FoldsClosesAcrossTheWatermark(t *testing.T) {
 	must(t, err)
 	_, _, err = f.svc.Capture(f.ctx, application.CaptureCommand{HoldID: captured.ID, Amount: 100, Final: true, IdempotencyKey: uuid.NewString()})
 	must(t, err)
-	f.settle(t, card.ID)
-	settled, _ := settledCardPayment(t, f)
-	_, _, err = f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: settled.ID, Amount: 1000, IdempotencyKey: uuid.NewString()})
+	_, err = l.Settle(pay, api.Settle{IdempotencyKey: uuid.NewString(), TransactionID: inPlace.ID})
 	must(t, err)
 
 	rep, err := f.svc.Reconcile(f.ctx, time.Now().Add(time.Hour))
@@ -2745,22 +1899,4 @@ func TestCheckpoint_DriftIsFoundAndAStaleCheckpointIsNot(t *testing.T) {
 	}
 	must(t, f.svc.RebuildBalances(f.ctx))
 	f.verifyClean(t)
-}
-
-func TestReconcile_StatementBreaksAreFindings(t *testing.T) {
-	f := setup(t)
-	f.drain(t)
-	cash := f.account(t, domain.AccountAsset)
-	ali := f.account(t, domain.AccountLiability)
-	x := transfer(cash, ali, 300, uuid.NewString())
-	x.Kind, x.Rail = kindTopup, "raast"
-	h := f.post(t, x)
-	f.applyAll(t, time.Now())
-
-	var ref string
-	must(t, f.db.QueryRowContext(f.ctx, `SELECT ref FROM rails.attempts WHERE transaction_id = $1`, h.ID).Scan(&ref))
-	must(t, f.sim.AddStatementLine(f.ctx, rails.StatementLine{Rail: "raast", Ref: ref, Kind: "settle", Amount: 299, Currency: "PKR"}))
-	if fs := f.reconcileLater(t, h.ID); !hasFinding(fs, domain.FindingStatement, domain.ReasonStatementMismatch) {
-		t.Fatalf("want statement_amount_mismatch, got %+v", fs)
-	}
 }

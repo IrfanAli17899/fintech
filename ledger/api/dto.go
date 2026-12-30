@@ -58,7 +58,6 @@ type PostTransaction struct {
 	IdempotencyKey string
 	Kind           string // the product's own word: topup, pharmacy_sale ...
 	Status         string // "" or StatusPosted posts now; StatusPending places a hold
-	Rail           string // "" = internal
 	// Managed hands the transaction's lifecycle to the calling module (see
 	// AsModule): only it may capture, void, settle or reverse it afterwards.
 	Managed   bool
@@ -117,7 +116,6 @@ type Transaction struct {
 	ParentID     *uuid.UUID // set when Relation is
 	Status       string
 	StatusReason string
-	Rail         string
 	ManagedBy    string // the module that runs its lifecycle; "" = any caller
 	ExpiresAt    *time.Time
 	CreatedAt    time.Time
@@ -175,7 +173,6 @@ type AccountEntry struct {
 	Kind          string
 	Description   string
 	Status        string
-	Rail          string
 	ParentID      *uuid.UUID
 }
 
@@ -195,10 +192,9 @@ type BalanceMismatch struct {
 }
 
 type ReconciliationReport struct {
-	At              time.Time
-	AttemptsChecked int
-	Findings        []Finding
-	TrialBalance    []TrialBalanceLine
+	At           time.Time
+	Findings     []Finding
+	TrialBalance []TrialBalanceLine
 }
 
 // TrialBalanceLine sums every entry for one currency and account type. Within
@@ -210,10 +206,6 @@ type TrialBalanceLine struct {
 }
 
 type Finding struct {
-	Kind          string // orphan_attempt, divergence, unapplied, stuck, trial_balance, balance_drift
-	Reason        string // what disagrees, for a divergence
-	Rail          string
-	Ref           string
-	TransactionID uuid.UUID
-	Detail        string
+	Kind   string // trial_balance, balance_drift
+	Detail string
 }

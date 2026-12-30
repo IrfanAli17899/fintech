@@ -2,7 +2,7 @@
 -- docs/stories; from this baseline on, migrations are append-only.
 --
 -- What the rail was asked and what it said are facts and never change
--- (attempts, decisions). Only the delivery of a decision to the ledger is
+-- (attempts, decisions). Only the delivery of a decision to payments is
 -- mutable work state (deliveries).
 
 CREATE SCHEMA IF NOT EXISTS rails;
@@ -10,11 +10,11 @@ CREATE SCHEMA IF NOT EXISTS rails;
 CREATE TYPE rails.decision_kind AS ENUM ('settle', 'cancel', 'refund');
 CREATE TYPE rails.decision AS ENUM ('settled', 'bounced', 'cancelled');
 
--- one movement of money through an external rail, as the ledger asked for it
+-- one movement of money through an external rail, as payments asked for it
 CREATE TABLE rails.attempts (
   ref            TEXT PRIMARY KEY,               -- the rail's own reference
   rail           TEXT NOT NULL,                  -- rails are plugins, so not an enum
-  transaction_id UUID NOT NULL UNIQUE,           -- correlation only; no FK into ledger
+  intent_id UUID NOT NULL UNIQUE,           -- correlation only; no FK into payments
   amount         BIGINT NOT NULL CHECK (amount > 0),
   currency       CHAR(3) NOT NULL,
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -38,9 +38,9 @@ CREATE TABLE rails.decisions (
 -- an attempt settles, bounces or is cancelled once: never two fates
 CREATE UNIQUE INDEX decisions_one_fate_idx ON rails.decisions(ref) WHERE kind IN ('settle', 'cancel');
 
--- handing a decision to the ledger: leased by the outcome worker, backed off
+-- handing a decision to payments: leased by the outcome worker, backed off
 -- on failure, acked with applied_at. A decision with no delivery row needs no
--- ledger action.
+-- payments action.
 CREATE TABLE rails.deliveries (
   ref             TEXT NOT NULL,
   kind            rails.decision_kind NOT NULL,
@@ -85,8 +85,9 @@ END $$;
 
 -- The bank's statement: what actually moved through each rail's settlement
 -- account, as imported. Insert-only, like any record received from outside.
--- Reconciliation matches every line with a settled decision (three-way: the
--- ledger against the rail's decisions, the decisions against the bank).
+-- Reconciliation matches every line with a settled decision (three-way:
+-- payments and the ledger against the rail's decisions, the decisions
+-- against the bank).
 CREATE TABLE rails.statement_lines (
   id          UUID PRIMARY KEY DEFAULT uuidv7(),
   rail        TEXT NOT NULL,

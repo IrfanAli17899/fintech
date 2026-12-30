@@ -50,11 +50,6 @@ const (
 	// MaxIdempotencyKey bounds a caller's key; a UUID is 36.
 	MaxIdempotencyKey = 255
 	DefaultHoldTTL    = 7 * 24 * time.Hour
-	// RailInternal is the rail for money that never leaves the ledger.
-	RailInternal = "internal"
-	// SettlementGrace is added to a rail's settlement delay when deriving a
-	// deferred transaction's expiry, so a slow provider isn't voided prematurely.
-	SettlementGrace = 48 * time.Hour
 )
 
 type Transaction struct {
@@ -83,7 +78,6 @@ type Transaction struct {
 	// time it is recorded. CreatedAt and PostedAt stay the ledger's own times.
 	EffectiveAt *time.Time
 
-	Rail string // empty = internal
 	// ManagedBy is the module that runs this money's lifecycle; only it may
 	// capture, void, settle or reverse it. Empty = any caller.
 	ManagedBy string
@@ -96,21 +90,6 @@ type Entry struct {
 	Amount        int64
 	Direction     EntryDirection
 	CreatedAt     time.Time
-}
-
-// RailBacked reports whether money in t moved through an external rail, which
-// then owns its settlement, cancellation and refunds.
-func (t Transaction) RailBacked() bool {
-	return t.Rail != "" && t.Rail != RailInternal
-}
-
-// RailTransactionID is the transaction the rail knows this money by: the
-// hold for a capture of it (the rail settled the hold), else t itself.
-func (t Transaction) RailTransactionID() uuid.UUID {
-	if t.Relation != nil && *t.Relation == RelationCaptures && t.ParentID != nil {
-		return *t.ParentID
-	}
-	return t.ID
 }
 
 func SortIDs(ids []uuid.UUID) {
@@ -246,7 +225,7 @@ func (t Transaction) Hash() string {
 		relation = string(*t.Relation)
 	}
 	parts := []string{
-		string(t.Kind), string(t.Status), t.Rail, t.ManagedBy, t.Description, stamp(t.EffectiveAt),
+		string(t.Kind), string(t.Status), t.ManagedBy, t.Description, stamp(t.EffectiveAt),
 		parent, relation, stamp(t.ExpiresAt), t.ExpiresAfter.String(),
 		strconv.Itoa(len(t.Metadata)),
 	}

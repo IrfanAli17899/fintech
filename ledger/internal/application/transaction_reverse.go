@@ -21,11 +21,6 @@ type ReverseCommand struct {
 // Reverse posts a refund transaction that undoes all or part of the original.
 // The original is locked for the duration so concurrent partial reversals
 // cannot together exceed its total.
-//
-// Internal reversals post immediately. Rail-backed ones post as pending
-// (reserving the money) and queue the refund for the rail in the same
-// transaction; the outcome worker posts or voids the pending child when the
-// rail decides.
 func (s *Service) Reverse(ctx context.Context, cmd ReverseCommand) (*domain.Transaction, bool, error) {
 	hash := domain.HashOf("reversal", cmd.OriginalID.String(), cmd.Kind, strconv.FormatInt(cmd.Amount, 10))
 	created, replayed, err := s.idempotent(ctx, domain.SpaceFor(false, cmd.Caller), cmd.IdempotencyKey, hash, func(r persistence.Stores) (*domain.Transaction, error) {
@@ -36,13 +31,8 @@ func (s *Service) Reverse(ctx context.Context, cmd ReverseCommand) (*domain.Tran
 		if original.Status != domain.TransactionStatusPosted {
 			return nil, domain.ErrTransactionNotReversible(original.ID, original.Status)
 		}
-		if err := checkManager(original, cmd.Caller, false); err != nil {
+		if err := checkManager(original, cmd.Caller); err != nil {
 			return nil, err
-		}
-		if original.RailBacked() {
-			if rail, ok := s.rails.Get(original.Rail); !ok || !rail.Properties().Reversible {
-				return nil, domain.ErrRailNotReversible(original.ID, original.Rail)
-			}
 		}
 		original.Entries, err = r.Entries.ListByTransaction(ctx, original.ID)
 		if err != nil {
@@ -73,26 +63,11 @@ func (s *Service) Reverse(ctx context.Context, cmd ReverseCommand) (*domain.Tran
 			ManagedBy:      original.ManagedBy,
 			Entries:        original.Reverse(amount, reversedBy),
 		}
-		if original.RailBacked() {
-			// reserve the money now; the worker posts it when the rail confirms
-			t.Status = domain.TransactionStatusPending
-			t.Rail = original.Rail
-		}
 		if err := t.Validate(); err != nil {
 			return nil, err
 		}
 
-		created, err := s.post(ctx, r, t)
-		if err != nil || !created.RailBacked() {
-			return created, err
-		}
-		// the child's id is the refund's key at the rail, so the outcome
-		// worker knows which child to settle or void
-		railID := original.RailTransactionID()
-		return created, r.RailCommands.Enqueue(ctx, domain.RailCommand{
-			Command: domain.CommandRefund, Rail: created.Rail, TransactionID: created.ID,
-			OriginalID: &railID, Amount: created.Total(),
-		})
+		return s.post(ctx, r, t)
 	})
 	if err != nil {
 		return nil, false, err
@@ -108,7 +83,6 @@ type SettleCommand struct {
 	ID             uuid.UUID
 	IdempotencyKey string
 	Caller         string // the calling module; empty for HTTP
-	System         bool
 }
 
 // Settle posts a pending transaction in place: its reservation is released
@@ -119,16 +93,13 @@ type SettleCommand struct {
 // after a crash before its ack is a replay.
 func (s *Service) Settle(ctx context.Context, cmd SettleCommand) (*domain.Transaction, bool, error) {
 	hash := domain.HashOf("post-pending", cmd.ID.String())
-	posted, replayed, err := s.idempotent(ctx, domain.SpaceFor(cmd.System, cmd.Caller), cmd.IdempotencyKey, hash, func(r persistence.Stores) (*domain.Transaction, error) {
+	posted, replayed, err := s.idempotent(ctx, domain.SpaceFor(false, cmd.Caller), cmd.IdempotencyKey, hash, func(r persistence.Stores) (*domain.Transaction, error) {
 		h, err := s.lockPending(ctx, r, cmd.ID)
 		if err != nil {
 			return nil, err
 		}
-		if err := checkManager(h, cmd.Caller, cmd.System); err != nil {
+		if err := checkManager(h, cmd.Caller); err != nil {
 			return nil, err
-		}
-		if h.RailBacked() && !cmd.System {
-			return nil, domain.ErrRailManagedHold(h.ID, h.Rail)
 		}
 		capturedBy, err := r.Transactions.ChildAmountsByAccount(ctx, h.ID, domain.RelationCaptures)
 		if err != nil {

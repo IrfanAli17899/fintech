@@ -49,19 +49,19 @@ func (r *StatementRepo) Add(ctx context.Context, l domain.StatementLine) error {
 //     statement should already show but no line does
 func (r *StatementRepo) Breaks(ctx context.Context, before time.Time) ([]domain.StatementBreak, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT 'unmatched', l.rail, l.ref, l.kind, l.key, a.transaction_id, NULL::bigint, l.amount, l.currency
+		SELECT 'unmatched', l.rail, l.ref, l.kind, l.key, a.intent_id, NULL::bigint, l.amount, l.currency
 		FROM rails.statement_lines l
 		LEFT JOIN rails.decisions d ON d.ref = l.ref AND d.kind = l.kind AND d.key = l.key AND d.decision = 'settled'
 		LEFT JOIN rails.attempts a ON a.ref = l.ref
 		WHERE d.ref IS NULL
 		UNION ALL
-		SELECT 'amount_mismatch', l.rail, l.ref, l.kind, l.key, a.transaction_id, d.amount, l.amount, l.currency
+		SELECT 'amount_mismatch', l.rail, l.ref, l.kind, l.key, a.intent_id, d.amount, l.amount, l.currency
 		FROM rails.statement_lines l
 		JOIN rails.decisions d ON d.ref = l.ref AND d.kind = l.kind AND d.key = l.key AND d.decision = 'settled'
 		JOIN rails.attempts a ON a.ref = l.ref
 		WHERE l.amount <> d.amount OR l.currency <> a.currency
 		UNION ALL
-		SELECT 'missing', a.rail, d.ref, d.kind, d.key, a.transaction_id, d.amount, NULL::bigint, a.currency
+		SELECT 'missing', a.rail, d.ref, d.kind, d.key, a.intent_id, d.amount, NULL::bigint, a.currency
 		FROM rails.decisions d
 		JOIN rails.attempts a ON a.ref = d.ref
 		JOIN (SELECT rail, max(imported_at) AS last FROM rails.statement_lines GROUP BY rail) s ON s.rail = a.rail
@@ -77,7 +77,7 @@ func (r *StatementRepo) Breaks(ctx context.Context, before time.Time) ([]domain.
 	for rows.Next() {
 		var b domain.StatementBreak
 		var railAmount, bankAmount sql.NullInt64
-		if err := rows.Scan(&b.Reason, &b.Rail, &b.Ref, &b.Kind, &b.Key, &b.TransactionID, &railAmount, &bankAmount, &b.Currency); err != nil {
+		if err := rows.Scan(&b.Reason, &b.Rail, &b.Ref, &b.Kind, &b.Key, &b.IntentID, &railAmount, &bankAmount, &b.Currency); err != nil {
 			return nil, errdefs.Internalf(err, "scan statement break")
 		}
 		b.RailAmount, b.BankAmount = railAmount.Int64, bankAmount.Int64

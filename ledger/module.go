@@ -2,7 +2,6 @@ package ledger
 
 import (
 	"context"
-	"log/slog"
 	"net/http"
 	"time"
 
@@ -11,7 +10,6 @@ import (
 	"github.com/irfanali17899/fintech/ledger/internal/application"
 	"github.com/irfanali17899/fintech/ledger/internal/persistence"
 	transporthttp "github.com/irfanali17899/fintech/ledger/internal/transport/http"
-	"github.com/irfanali17899/fintech/ledger/ports"
 	"github.com/irfanali17899/fintech/platform/database"
 	"github.com/irfanali17899/fintech/platform/scheduler"
 )
@@ -40,13 +38,13 @@ func WithKeyTTL(d time.Duration) Option {
 	return func(p *application.Policy) { p.KeyTTL = d }
 }
 
-func New(db *database.DB, rails ports.RailRegistry, opts ...Option) *Module {
+func New(db *database.DB, opts ...Option) *Module {
 	policy := application.DefaultPolicy
 	for _, o := range opts {
 		o(&policy)
 	}
 	stores := persistence.NewStores(db)
-	svc := application.NewService(persistence.NewUnitOfWork(db, stores), stores, rails, policy)
+	svc := application.NewService(persistence.NewUnitOfWork(db, stores), stores, policy)
 
 	ledger := adapter.NewLedger(svc)
 	return &Module{
@@ -56,8 +54,6 @@ func New(db *database.DB, rails ports.RailRegistry, opts ...Option) *Module {
 		admin:  transporthttp.NewAdminHandler(adapter.NewAdmin(svc)),
 		jobs: []*scheduler.Loop{
 			scheduler.New("expire-holds", time.Minute, svc.ExpirerJob(500)),
-			scheduler.New("rail-outbox", 5*time.Second, svc.RelayJob(50)),
-			scheduler.New("outcomes", 10*time.Second, svc.OutcomesJob(20)),
 			scheduler.New("checkpoint", 5*time.Minute, svc.CheckpointJob()),
 			scheduler.New("reconcile", 15*time.Minute, svc.ReconcileJob(50)),
 			scheduler.New("expire-keys", time.Hour, svc.KeysJob(1000)),
@@ -105,8 +101,5 @@ func (m *Module) Start(ctx context.Context) {
 func (m *Module) Stop() {
 	for _, j := range m.jobs {
 		j.Stop()
-	}
-	if err := m.svc.Close(); err != nil {
-		slog.Warn("ledger telemetry close", "error", err)
 	}
 }
