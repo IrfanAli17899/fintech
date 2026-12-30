@@ -220,8 +220,8 @@ CREATE TABLE ledger.outbox (
 CREATE INDEX outbox_due_idx ON ledger.outbox(next_attempt_at NULLS FIRST, created_at) WHERE sent_at IS NULL;
 
 -- an internal hold whose expiry failed, so the expirer retries it later
--- instead of stopping on it; transactions stay immutable
-CREATE TABLE ledger.hold_expiry_failures (
+-- instead of stopping on it. Work state, not history: cleared once it expires
+CREATE TABLE ledger.hold_expiry_retries (
   transaction_id UUID PRIMARY KEY REFERENCES ledger.transactions(id),
   attempts       INT NOT NULL,
   last_error     TEXT NOT NULL,

@@ -1006,10 +1006,10 @@ func TestExpireHolds_OneFailingHoldDoesNotStopTheRest(t *testing.T) {
 		t.Fatalf("good %s, bad %s", status(good.ID), status(bad.ID))
 	}
 	var attempts int
-	must(t, f.db.QueryRowContext(f.ctx, `SELECT attempts FROM ledger.hold_expiry_failures WHERE transaction_id = $1`, bad.ID).Scan(&attempts))
+	must(t, f.db.QueryRowContext(f.ctx, `SELECT attempts FROM ledger.hold_expiry_retries WHERE transaction_id = $1`, bad.ID).Scan(&attempts))
 	f.expireAll(t, time.Now())
 	var again int
-	must(t, f.db.QueryRowContext(f.ctx, `SELECT attempts FROM ledger.hold_expiry_failures WHERE transaction_id = $1`, bad.ID).Scan(&again))
+	must(t, f.db.QueryRowContext(f.ctx, `SELECT attempts FROM ledger.hold_expiry_retries WHERE transaction_id = $1`, bad.ID).Scan(&again))
 	if attempts != 1 || again != 1 {
 		t.Fatalf("attempts %d then %d: the failed hold must wait for its retry time", attempts, again)
 	}

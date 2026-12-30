@@ -246,7 +246,7 @@ func (r *TransactionRepo) NextExpiredHold(ctx context.Context, now time.Time) (u
 		WHERE pending AND expires_at <= $1 AND rail = 'internal'
 		  AND NOT EXISTS (SELECT 1 FROM ledger.transactions c
 		                  WHERE c.parent_id = t.id AND c.relation IN ('settles', 'voids'))
-		  AND NOT EXISTS (SELECT 1 FROM ledger.hold_expiry_failures f
+		  AND NOT EXISTS (SELECT 1 FROM ledger.hold_expiry_retries f
 		                  WHERE f.transaction_id = t.id AND f.retry_at > $1)
 		ORDER BY expires_at
 		LIMIT 1
@@ -265,12 +265,12 @@ func (r *TransactionRepo) NextExpiredHold(ctx context.Context, now time.Time) (u
 func (r *TransactionRepo) RecordExpiryFailure(ctx context.Context, id uuid.UUID, cause string) (int, error) {
 	var attempts int
 	err := r.db.QueryRowContext(ctx, `
-		INSERT INTO ledger.hold_expiry_failures (transaction_id, attempts, last_error, retry_at)
+		INSERT INTO ledger.hold_expiry_retries (transaction_id, attempts, last_error, retry_at)
 		VALUES ($1, 1, $2, now() + interval '1 minute')
 		ON CONFLICT (transaction_id) DO UPDATE SET
-			attempts   = hold_expiry_failures.attempts + 1,
+			attempts   = hold_expiry_retries.attempts + 1,
 			last_error = EXCLUDED.last_error,
-			retry_at   = now() + LEAST(interval '1 minute' * power(2, LEAST(hold_expiry_failures.attempts, 6)), interval '1 hour')
+			retry_at   = now() + LEAST(interval '1 minute' * power(2, LEAST(hold_expiry_retries.attempts, 6)), interval '1 hour')
 		RETURNING attempts`, id, cause).Scan(&attempts)
 	if err != nil {
 		return 0, errdefs.Internalf(err, "record expiry failure")
@@ -280,7 +280,7 @@ func (r *TransactionRepo) RecordExpiryFailure(ctx context.Context, id uuid.UUID,
 
 // ClearExpiryFailure forgets past failures of a hold that has now expired.
 func (r *TransactionRepo) ClearExpiryFailure(ctx context.Context, id uuid.UUID) error {
-	if _, err := r.db.ExecContext(ctx, `DELETE FROM ledger.hold_expiry_failures WHERE transaction_id = $1`, id); err != nil {
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM ledger.hold_expiry_retries WHERE transaction_id = $1`, id); err != nil {
 		return errdefs.Internalf(err, "clear expiry failure")
 	}
 	return nil
