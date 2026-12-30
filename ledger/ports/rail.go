@@ -125,6 +125,25 @@ type RailRegistry interface {
 	Attempts(ctx context.Context, afterRef string, limit int) ([]AttemptRecord, error)
 	// Backlog is what waits for the worker right now, by the database's clock.
 	Backlog(ctx context.Context) (Backlog, error)
+	// StatementBreaks compares the bank's statements with the rails'
+	// settled decisions. Decisions from `before` on are not yet expected on
+	// a statement.
+	StatementBreaks(ctx context.Context, before time.Time) ([]StatementBreak, error)
+}
+
+// StatementBreak is a bank statement line and a rail decision that disagree:
+// Reason is unmatched (the bank moved money no decision explains),
+// amount_mismatch, or missing (a settlement the bank never reported).
+type StatementBreak struct {
+	Reason        string
+	Rail          string
+	Ref           string
+	Kind          OutcomeKind
+	Key           string
+	TransactionID *uuid.UUID
+	RailAmount    int64
+	BankAmount    int64
+	Currency      string
 }
 
 // Backlog is the outcome worker's queue: decisions not yet applied, and how

@@ -52,6 +52,9 @@ func (fakeRegistry) Attempts(context.Context, string, int) ([]ports.AttemptRecor
 	return nil, nil
 }
 func (fakeRegistry) Backlog(context.Context) (ports.Backlog, error) { return ports.Backlog{}, nil }
+func (fakeRegistry) StatementBreaks(context.Context, time.Time) ([]ports.StatementBreak, error) {
+	return nil, nil
+}
 
 var instantInternal = fakeRail{
 	name:  "internal",

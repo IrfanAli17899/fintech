@@ -40,6 +40,9 @@ CREATE TABLE ledger.transactions (
   description   TEXT NOT NULL DEFAULT '',   -- the caller's words, for display
   metadata      JSONB NOT NULL DEFAULT '{}', -- the caller's string tags, for display
   effective_at  TIMESTAMPTZ NOT NULL DEFAULT now(), -- the business date; may be earlier than created_at
+  -- insert order, for balance checkpoints. Not commit order: a row can
+  -- commit after a higher seq, which is why checkpoints advance with a lag
+  seq           BIGSERIAL,
   CONSTRAINT transactions_relation_check CHECK (relation IS NULL OR parent_id IS NOT NULL),
   CONSTRAINT transactions_child_has_relation CHECK (parent_id IS NULL OR relation IS NOT NULL),
   CONSTRAINT transactions_reason_on_voids CHECK (reason IS NULL OR relation = 'voids'),
@@ -52,6 +55,7 @@ CREATE INDEX transactions_parent_relation_idx
 CREATE UNIQUE INDEX transactions_one_close_idx
   ON ledger.transactions(parent_id) WHERE relation IN ('settles', 'voids');
 CREATE INDEX transactions_pending_expiry_idx ON ledger.transactions(expires_at) WHERE pending;
+CREATE UNIQUE INDEX transactions_seq_idx ON ledger.transactions(seq);
 
 -- what every read sees: money transactions with their derived status.
 -- posted_at is when it became posted; status_reason is why it was voided
@@ -85,6 +89,85 @@ CREATE TABLE ledger.entries (
 CREATE INDEX entries_account_seq_idx ON ledger.entries(account_id, seq DESC); -- statements
 CREATE INDEX entries_transaction_id_idx ON ledger.entries(transaction_id);
 CREATE UNIQUE INDEX entries_seq_idx ON ledger.entries(seq);
+
+-- Balance checkpoints: every account's sums as of a transaction seq (the
+-- watermark). Drift is found by comparing the cache with checkpoint + the
+-- delta of rows after the watermark, so a check costs the accounts and the
+-- recent rows, not all of history. Work state: rebuilt from entries at will.
+CREATE TABLE ledger.balance_checkpoints (
+  account_id      UUID PRIMARY KEY REFERENCES ledger.accounts(id),
+  debits          BIGINT NOT NULL,
+  credits         BIGINT NOT NULL,
+  pending_debits  BIGINT NOT NULL,
+  pending_credits BIGINT NOT NULL
+);
+CREATE TABLE ledger.checkpoint_watermark (
+  singleton   BOOLEAN PRIMARY KEY DEFAULT true CHECK (singleton),
+  seq         BIGINT NOT NULL,
+  advanced_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+INSERT INTO ledger.checkpoint_watermark (seq) VALUES (0);
+
+-- a transaction's status as it stood once every row up to at_seq existed;
+-- null if it did not exist yet
+CREATE FUNCTION ledger.status_at(seq bigint, pending boolean, close_seq bigint,
+    close_rel ledger.transaction_relation, at_seq bigint)
+RETURNS ledger.transaction_status LANGUAGE sql IMMUTABLE AS $$
+  SELECT (CASE
+    WHEN seq IS NULL OR seq > at_seq THEN NULL
+    WHEN NOT pending THEN 'posted'
+    WHEN close_seq <= at_seq AND close_rel = 'settles' THEN 'posted'
+    WHEN close_seq <= at_seq THEN 'voided'
+    ELSE 'pending'
+  END)::ledger.transaction_status
+$$;
+
+-- what each account's sums gained between from_seq and to_seq. A row
+-- changes an account's sums when its transaction appears, when that
+-- transaction is closed, or (captures) when its hold is closed; only those
+-- transactions are read. balance_delta(0, s) is the sums as of s.
+-- Same rules as the balance cache: posted counts, pending reserves, and a
+-- capture of a still-pending hold takes its amount back out of pending.
+CREATE FUNCTION ledger.balance_delta(from_seq bigint, to_seq bigint)
+RETURNS TABLE (account_id uuid, debits bigint, credits bigint, pending_debits bigint, pending_credits bigint)
+LANGUAGE sql STABLE AS $$
+  WITH closes AS (
+    SELECT parent_id FROM ledger.transactions
+    WHERE seq > from_seq AND seq <= to_seq AND relation IN ('settles', 'voids')
+  ), touched AS (
+    SELECT id FROM ledger.transactions
+    WHERE seq > from_seq AND seq <= to_seq
+      AND relation IS DISTINCT FROM 'settles' AND relation IS DISTINCT FROM 'voids'
+    UNION SELECT parent_id FROM closes
+    UNION SELECT c.id FROM closes k JOIN ledger.transactions c ON c.parent_id = k.parent_id AND c.relation = 'captures'
+  ), sides AS (
+    SELECT t.id,
+      ledger.status_at(t.seq, t.pending, tc.seq, tc.relation, from_seq) AS s0,
+      ledger.status_at(t.seq, t.pending, tc.seq, tc.relation, to_seq) AS s1,
+      ledger.status_at(p.seq, p.pending, pc.seq, pc.relation, from_seq) AS p0,
+      ledger.status_at(p.seq, p.pending, pc.seq, pc.relation, to_seq) AS p1
+    FROM touched x
+    JOIN ledger.transactions t ON t.id = x.id
+    LEFT JOIN ledger.transactions tc ON tc.parent_id = t.id AND tc.relation IN ('settles', 'voids')
+    LEFT JOIN ledger.transactions p ON p.id = t.parent_id
+    LEFT JOIN ledger.transactions pc ON pc.parent_id = p.id AND pc.relation IN ('settles', 'voids')
+  ), weights AS (
+    SELECT id,
+      COALESCE(s1 = 'posted', false)::int - COALESCE(s0 = 'posted', false)::int AS posted,
+      (COALESCE(s1 = 'pending', false)::int - COALESCE(s1 = 'posted' AND p1 = 'pending', false)::int)
+      - (COALESCE(s0 = 'pending', false)::int - COALESCE(s0 = 'posted' AND p0 = 'pending', false)::int) AS pending
+    FROM sides
+  )
+  SELECT e.account_id,
+    COALESCE(SUM(e.amount * w.posted)  FILTER (WHERE e.direction = 'debit'), 0)::bigint,
+    COALESCE(SUM(e.amount * w.posted)  FILTER (WHERE e.direction = 'credit'), 0)::bigint,
+    COALESCE(SUM(e.amount * w.pending) FILTER (WHERE e.direction = 'debit'), 0)::bigint,
+    COALESCE(SUM(e.amount * w.pending) FILTER (WHERE e.direction = 'credit'), 0)::bigint
+  FROM weights w
+  JOIN ledger.entries e ON e.transaction_id = w.id
+  WHERE w.posted <> 0 OR w.pending <> 0
+  GROUP BY e.account_id
+$$;
 
 -- a rebuildable cache of per-account sums; verified against entries
 CREATE TABLE ledger.balances (

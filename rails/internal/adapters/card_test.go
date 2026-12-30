@@ -60,8 +60,9 @@ func setup(t *testing.T) env {
 	e.card = adapters.NewCardRail(e.store, 48*time.Hour)
 	e.swift = adapters.NewSwiftRail(e.store, 72*time.Hour)
 	e.raast = adapters.NewRTPRail(e.store, "raast", "PKR")
-	e.sim = adapters.NewSimulator(e.store, map[string]bool{"swift": true})
-	e.registry = adapters.NewRegistry(db, e.attempts, e.decisions, e.card, e.swift, e.raast)
+	statements := persistence.NewStatementRepo(db.DB)
+	e.sim = adapters.NewSimulator(e.store, statements, map[string]bool{"swift": true, "card": false, "raast": false})
+	e.registry = adapters.NewRegistry(db, e.attempts, e.decisions, statements, e.card, e.swift, e.raast)
 	return e
 }
 
@@ -261,14 +262,90 @@ func TestDeliveries_FailureBacksOffAndAckEndsIt(t *testing.T) {
 func TestRailFactsAreAppendOnly(t *testing.T) {
 	e := setup(t)
 	id := initiate(t, e.raast, 300, "PKR")
+	_, err := e.sim.Statement(ctx, "raast")
+	must(t, err)
 	for _, q := range []string{
 		`UPDATE rails.attempts SET amount = 1 WHERE transaction_id = $1`,
 		`DELETE FROM rails.attempts WHERE transaction_id = $1`,
 		`UPDATE rails.decisions SET amount = 1 WHERE ref = (SELECT ref FROM rails.attempts WHERE transaction_id = $1)`,
+		`UPDATE rails.statement_lines SET amount = 1 WHERE ref = (SELECT ref FROM rails.attempts WHERE transaction_id = $1)`,
 	} {
 		if _, err := e.db.ExecContext(ctx, q, id); err == nil {
 			t.Fatalf("%s: want refused", q)
 		}
+	}
+}
+
+// breaksFor is every statement break about one transfer.
+func (e env) breaksFor(t *testing.T, id uuid.UUID, before time.Time) map[string]ports.StatementBreak {
+	t.Helper()
+	all, err := e.registry.StatementBreaks(ctx, before)
+	must(t, err)
+	out := map[string]ports.StatementBreak{}
+	for _, b := range all {
+		if b.TransactionID != nil && *b.TransactionID == id {
+			out[b.Reason] = b
+		}
+	}
+	return out
+}
+
+func TestStatement_CarriesEverySettlementOnce(t *testing.T) {
+	e := setup(t)
+	id := initiate(t, e.raast, 300, "PKR")
+	bounced := initiate(t, e.raast, 300, "SAR") // a wrong currency is refused, so never banked
+
+	n, err := e.sim.Statement(ctx, "raast")
+	must(t, err)
+	if n < 1 {
+		t.Fatalf("lines = %d", n)
+	}
+	if again, _ := e.sim.Statement(ctx, "raast"); again != 0 {
+		t.Fatalf("a settlement is reported once, got %d more lines", again)
+	}
+	later := time.Now().Add(time.Hour)
+	if b := e.breaksFor(t, id, later); len(b) != 0 {
+		t.Fatalf("matched settlement reported: %+v", b)
+	}
+	if b := e.breaksFor(t, bounced, later); len(b) != 0 {
+		t.Fatalf("a refused transfer is not expected on a statement: %+v", b)
+	}
+	if _, err := e.sim.Statement(ctx, "carrier-pigeon"); err == nil {
+		t.Fatal("unknown rail")
+	}
+}
+
+func TestStatement_BreaksBetweenBankAndRail(t *testing.T) {
+	e := setup(t)
+	missing := initiate(t, e.raast, 300, "PKR")
+	wrong := initiate(t, e.raast, 400, "PKR")
+	var ref string
+	must(t, e.db.QueryRowContext(ctx, `SELECT ref FROM rails.attempts WHERE transaction_id = $1`, wrong).Scan(&ref))
+
+	// the bank reports the second one with a different amount, and a line of
+	// its own; then a later statement that leaves the first one out
+	must(t, e.sim.AddStatementLine(ctx, domain.StatementLine{Rail: "raast", Ref: ref, Kind: domain.KindSettle, Amount: 399, Currency: "PKR"}))
+	stray := "BANK-" + uuid.NewString()
+	must(t, e.sim.AddStatementLine(ctx, domain.StatementLine{Rail: "raast", Ref: stray, Kind: domain.KindSettle, Amount: 50, Currency: "PKR"}))
+
+	later := time.Now().Add(time.Hour)
+	if b := e.breaksFor(t, wrong, later)["amount_mismatch"]; b.RailAmount != 400 || b.BankAmount != 399 {
+		t.Fatalf("want amount_mismatch 400 vs 399, got %+v", b)
+	}
+	if _, ok := e.breaksFor(t, missing, later)["missing"]; !ok {
+		t.Fatal("want missing: settled before the bank's latest line, absent from it")
+	}
+	if _, ok := e.breaksFor(t, missing, time.Now().Add(-time.Hour))["missing"]; ok {
+		t.Fatal("a settlement inside the grace window is not missing yet")
+	}
+	all, err := e.registry.StatementBreaks(ctx, later)
+	must(t, err)
+	found := false
+	for _, b := range all {
+		found = found || (b.Reason == "unmatched" && b.Ref == stray && b.TransactionID == nil && b.BankAmount == 50)
+	}
+	if !found {
+		t.Fatal("want the bank's own line unmatched")
 	}
 }
 

@@ -11,7 +11,7 @@ func (s *Service) VerifyBalances(ctx context.Context) ([]domain.BalanceMismatch,
 	var result []domain.BalanceMismatch
 
 	err := s.uow.Do(ctx, func(r persistence.Stores) error {
-		out, err := r.Balances.Verify(ctx)
+		out, err := r.Balances.Verify(ctx, nil)
 		if err != nil {
 			return err
 		}

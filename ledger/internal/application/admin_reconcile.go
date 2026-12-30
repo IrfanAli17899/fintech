@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -78,15 +79,33 @@ func (s *Service) Reconcile(ctx context.Context, at time.Time) (*domain.Reconcil
 		}
 	}
 
+	breaks, err := s.rails.StatementBreaks(ctx, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range breaks {
+		rep.Add(statementFinding(b))
+	}
+
 	// one snapshot, so a write landing between the two reads cannot make a
 	// healthy ledger look unbalanced or drifted
 	var drift []domain.BalanceMismatch
 	err = s.uow.Snapshot(ctx, func(r persistence.Stores) error {
 		var err error
-		if rep.TrialBalance, err = r.Entries.TrialBalance(ctx); err != nil {
+		if rep.TrialBalance, err = r.Balances.TrialBalance(ctx); err != nil {
 			return err
 		}
-		drift, err = r.Balances.Verify(ctx)
+		// the checkpoint narrows the check to a few accounts; the entries
+		// decide, so a stale checkpoint never reports drift on its own
+		candidates, err := r.Balances.DriftCandidates(ctx)
+		if err != nil || len(candidates) == 0 {
+			return err
+		}
+		drift, err = r.Balances.Verify(ctx, candidates)
+		if err == nil && len(drift) < len(candidates) {
+			slog.WarnContext(ctx, "balance checkpoint is stale for some accounts; rebuild balances to reset it",
+				"accounts", len(candidates)-len(drift))
+		}
 		return err
 	})
 	if err != nil {
@@ -221,4 +240,24 @@ func deref(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+func statementFinding(b ports.StatementBreak) domain.Finding {
+	f := domain.Finding{Kind: domain.FindingStatement, Rail: b.Rail, Ref: b.Ref}
+	if b.TransactionID != nil {
+		f.TransactionID = *b.TransactionID
+	}
+	what := string(b.Kind)
+	if b.Key != "" {
+		what += " " + b.Key
+	}
+	switch b.Reason {
+	case "unmatched":
+		f.Reason, f.Detail = domain.ReasonStatementUnmatched, fmt.Sprintf("bank reports %s %d %s, the rail decided no such settlement", what, b.BankAmount, b.Currency)
+	case "missing":
+		f.Reason, f.Detail = domain.ReasonStatementMissing, fmt.Sprintf("rail settled %s %d %s, the bank's statement does not show it", what, b.RailAmount, b.Currency)
+	default:
+		f.Reason, f.Detail = domain.ReasonStatementMismatch, fmt.Sprintf("rail settled %s %d, the bank reports %d %s", what, b.RailAmount, b.BankAmount, b.Currency)
+	}
+	return f
 }

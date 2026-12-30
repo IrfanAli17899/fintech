@@ -49,3 +49,26 @@ type Delivery struct {
 	LastError     *string
 	UpdatedAt     time.Time
 }
+
+// StatementLine is one movement the bank reports on a rail's settlement account.
+type StatementLine struct {
+	Rail     string
+	Ref      string
+	Kind     Kind
+	Key      string
+	Amount   int64
+	Currency string
+}
+
+// StatementBreak is a statement line and a decision that do not agree.
+type StatementBreak struct {
+	Reason        string // unmatched, amount_mismatch, missing
+	Rail          string
+	Ref           string
+	Kind          Kind
+	Key           string
+	TransactionID *uuid.UUID // the attempt's, when there is one
+	RailAmount    int64      // 0 when unmatched
+	BankAmount    int64      // 0 when missing
+	Currency      string
+}

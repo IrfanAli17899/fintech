@@ -90,7 +90,7 @@ const liveBalancesCTE = `
 	FROM ledger.entries e
 	JOIN ledger.transactions_current t ON t.id = e.transaction_id
 	LEFT JOIN ledger.transactions_current p ON p.id = t.parent_id
-	WHERE t.status IN ('posted', 'pending')
+	WHERE t.status IN ('posted', 'pending') AND ($1::uuid[] IS NULL OR e.account_id = ANY($1))
 	GROUP BY e.account_id
 `
 
@@ -105,13 +105,129 @@ func (r *BalanceRepo) RebuildAll(ctx context.Context) error {
 		SELECT a.id, COALESCE(l.debits, 0), COALESCE(l.credits, 0),
 			COALESCE(l.pending_debits, 0), COALESCE(l.pending_credits, 0)
 		FROM ledger.accounts a
-		LEFT JOIN (`+liveBalancesCTE+`) l ON l.account_id = a.id`); err != nil {
+		LEFT JOIN (`+liveBalancesCTE+`) l ON l.account_id = a.id`, nil); err != nil {
 		return errdefs.Internalf(err, "rebuild balances")
+	}
+	return r.resetCheckpoint(ctx)
+}
+
+// resetCheckpoint recomputes every account's checkpoint from entries, as of
+// the current watermark.
+func (r *BalanceRepo) resetCheckpoint(ctx context.Context) error {
+	if _, err := r.db.ExecContext(ctx, `TRUNCATE ledger.balance_checkpoints`); err != nil {
+		return errdefs.Internalf(err, "truncate checkpoints")
+	}
+	if _, err := r.db.ExecContext(ctx, `
+		INSERT INTO ledger.balance_checkpoints (account_id, `+sumColumns+`)
+		SELECT d.* FROM ledger.checkpoint_watermark w, ledger.balance_delta(0, w.seq) d`); err != nil {
+		return errdefs.Internalf(err, "reset checkpoints")
 	}
 	return nil
 }
 
-func (r *BalanceRepo) Verify(ctx context.Context) ([]domain.BalanceMismatch, error) {
+// AdvanceCheckpoint moves the watermark up to the newest transaction created
+// before `before`, adding what changed since into every checkpoint. `before`
+// must lag the clock by more than any ledger transaction runs, or a row that
+// commits late would land behind the watermark (the exact recheck in
+// reconciliation still keeps that from reporting false drift).
+func (r *BalanceRepo) AdvanceCheckpoint(ctx context.Context, before time.Time) (from, to int64, err error) {
+	if err = r.db.QueryRowContext(ctx, `SELECT seq FROM ledger.checkpoint_watermark FOR UPDATE`).Scan(&from); err != nil {
+		return 0, 0, errdefs.Internalf(err, "lock watermark")
+	}
+	err = r.db.QueryRowContext(ctx, `
+		SELECT seq FROM ledger.transactions WHERE seq > $1 AND created_at < $2
+		ORDER BY seq DESC LIMIT 1`, from, before).Scan(&to)
+	if errors.Is(err, sql.ErrNoRows) {
+		return from, from, nil
+	}
+	if err != nil {
+		return 0, 0, errdefs.Internalf(err, "checkpoint target")
+	}
+	if _, err = r.db.ExecContext(ctx, `
+		INSERT INTO ledger.balance_checkpoints AS c (account_id, `+sumColumns+`)
+		SELECT * FROM ledger.balance_delta($1, $2)
+		ON CONFLICT (account_id) DO UPDATE SET
+			debits          = c.debits          + EXCLUDED.debits,
+			credits         = c.credits         + EXCLUDED.credits,
+			pending_debits  = c.pending_debits  + EXCLUDED.pending_debits,
+			pending_credits = c.pending_credits + EXCLUDED.pending_credits`, from, to); err != nil {
+		return 0, 0, errdefs.Internalf(err, "advance checkpoints")
+	}
+	if _, err = r.db.ExecContext(ctx, `UPDATE ledger.checkpoint_watermark SET seq = $1, advanced_at = now()`, to); err != nil {
+		return 0, 0, errdefs.Internalf(err, "move watermark")
+	}
+	return from, to, nil
+}
+
+// DriftCandidates are the accounts whose cache differs from checkpoint plus
+// everything after the watermark. It reads every account's three rows but
+// only the transactions after the watermark. Run it in a snapshot, then
+// confirm with Verify: a checkpoint can be stale, the entries cannot.
+func (r *BalanceRepo) DriftCandidates(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		WITH d AS (SELECT dd.* FROM ledger.checkpoint_watermark w,
+		           ledger.balance_delta(w.seq, 9223372036854775807) dd)
+		SELECT a.id FROM ledger.accounts a
+		LEFT JOIN ledger.balances b ON b.account_id = a.id
+		LEFT JOIN ledger.balance_checkpoints c ON c.account_id = a.id
+		LEFT JOIN d ON d.account_id = a.id
+		WHERE COALESCE(b.debits, 0)          <> COALESCE(c.debits, 0)          + COALESCE(d.debits, 0)
+		   OR COALESCE(b.credits, 0)         <> COALESCE(c.credits, 0)         + COALESCE(d.credits, 0)
+		   OR COALESCE(b.pending_debits, 0)  <> COALESCE(c.pending_debits, 0)  + COALESCE(d.pending_debits, 0)
+		   OR COALESCE(b.pending_credits, 0) <> COALESCE(c.pending_credits, 0) + COALESCE(d.pending_credits, 0)
+		ORDER BY a.id`)
+	if err != nil {
+		return nil, errdefs.Internalf(err, "drift candidates")
+	}
+	defer rows.Close()
+	var out []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, errdefs.Internalf(err, "scan drift candidate")
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errdefs.Internalf(err, "drift candidates rows")
+	}
+	return out, nil
+}
+
+// TrialBalance sums the balance cache by currency and account type: one row
+// per account, not every entry. Within a currency, debits must equal
+// credits; DriftCandidates and Verify are what tie the cache to the entries.
+func (r *BalanceRepo) TrialBalance(ctx context.Context) ([]domain.TrialBalanceLine, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT a.currency, a.type,
+			COALESCE(SUM(b.debits), 0), COALESCE(SUM(b.credits), 0),
+			COALESCE(SUM(b.pending_debits), 0), COALESCE(SUM(b.pending_credits), 0)
+		FROM ledger.balances b
+		JOIN ledger.accounts a ON a.id = b.account_id
+		GROUP BY a.currency, a.type
+		ORDER BY a.currency, a.type`)
+	if err != nil {
+		return nil, errdefs.Internalf(err, "trial balance")
+	}
+	defer rows.Close()
+
+	var out []domain.TrialBalanceLine
+	for rows.Next() {
+		var l domain.TrialBalanceLine
+		if err := rows.Scan(&l.Currency, &l.Type, &l.Sums.Debits, &l.Sums.Credits, &l.Sums.PendingDebits, &l.Sums.PendingCredits); err != nil {
+			return nil, errdefs.Internalf(err, "scan trial balance")
+		}
+		out = append(out, l)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errdefs.Internalf(err, "trial balance rows")
+	}
+	return out, nil
+}
+
+// Verify compares the cache with sums computed from every entry, for the
+// given accounts, or all when ids is nil.
+func (r *BalanceRepo) Verify(ctx context.Context, ids []uuid.UUID) ([]domain.BalanceMismatch, error) {
 	rows, err := r.db.QueryContext(ctx, `
 	WITH live AS (`+liveBalancesCTE+`)
 	SELECT COALESCE(b.account_id, l.account_id) AS account_id,
@@ -121,12 +237,13 @@ func (r *BalanceRepo) Verify(ctx context.Context) ([]domain.BalanceMismatch, err
 		COALESCE(l.pending_debits, 0),  COALESCE(l.pending_credits, 0)
 	FROM ledger.balances b
 	FULL OUTER JOIN live l ON l.account_id = b.account_id
-	WHERE COALESCE(b.debits, 0)          <> COALESCE(l.debits, 0)
+	WHERE ($1::uuid[] IS NULL OR COALESCE(b.account_id, l.account_id) = ANY($1))
+	AND (COALESCE(b.debits, 0)          <> COALESCE(l.debits, 0)
 	OR COALESCE(b.credits, 0)         <> COALESCE(l.credits, 0)
 	OR COALESCE(b.pending_debits, 0)  <> COALESCE(l.pending_debits, 0)
-	OR COALESCE(b.pending_credits, 0) <> COALESCE(l.pending_credits, 0)
+	OR COALESCE(b.pending_credits, 0) <> COALESCE(l.pending_credits, 0))
 	ORDER BY account_id
-	`)
+	`, ids)
 
 	if err != nil {
 		return nil, errdefs.Internalf(err, "verify balances")

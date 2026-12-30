@@ -22,23 +22,28 @@ const (
 	FindingTrialBalance FindingKind = "trial_balance"
 	// an account's cached balance differs from its entries
 	FindingBalanceDrift FindingKind = "balance_drift"
+	// the bank's statement and the rail's decisions disagree; Reason says how
+	FindingStatement FindingKind = "statement"
 )
 
 // Divergence reasons.
 const (
-	ReasonVoidedButLive        = "voided_but_live"        // ledger voided, rail may still settle
-	ReasonSettledNotCredited   = "settled_not_credited"   // rail settled, ledger captured nothing
-	ReasonSettledButPending    = "settled_but_pending"    // settlement applied, hold still pending
-	ReasonBouncedButCredited   = "bounced_but_credited"   // rail bounced, ledger captured
-	ReasonBouncedButPending    = "bounced_but_pending"    // bounce applied, hold still pending
-	ReasonCancelledButCredited = "cancelled_but_credited" // rail cancelled, ledger captured
-	ReasonCancelledButPending  = "cancelled_but_pending"  // cancel applied, hold still pending
-	ReasonRefundNotPosted      = "refund_not_posted"      // rail refunded, refund child not posted
-	ReasonRefundNotVoided      = "refund_not_voided"      // rail refused, refund child not voided
-	ReasonRefundOrphan         = "refund_orphan"          // rail refunded a child the ledger lacks
-	ReasonRefundNeverSent      = "refund_never_sent"      // pending refund child the rail never heard of
-	ReasonAmountMismatch       = "amount_mismatch"        // rail and ledger amounts differ
-	ReasonCurrencyMismatch     = "currency_mismatch"      // rail and ledger currencies differ
+	ReasonVoidedButLive        = "voided_but_live"           // ledger voided, rail may still settle
+	ReasonSettledNotCredited   = "settled_not_credited"      // rail settled, ledger captured nothing
+	ReasonSettledButPending    = "settled_but_pending"       // settlement applied, hold still pending
+	ReasonBouncedButCredited   = "bounced_but_credited"      // rail bounced, ledger captured
+	ReasonBouncedButPending    = "bounced_but_pending"       // bounce applied, hold still pending
+	ReasonCancelledButCredited = "cancelled_but_credited"    // rail cancelled, ledger captured
+	ReasonCancelledButPending  = "cancelled_but_pending"     // cancel applied, hold still pending
+	ReasonRefundNotPosted      = "refund_not_posted"         // rail refunded, refund child not posted
+	ReasonRefundNotVoided      = "refund_not_voided"         // rail refused, refund child not voided
+	ReasonRefundOrphan         = "refund_orphan"             // rail refunded a child the ledger lacks
+	ReasonRefundNeverSent      = "refund_never_sent"         // pending refund child the rail never heard of
+	ReasonAmountMismatch       = "amount_mismatch"           // rail and ledger amounts differ
+	ReasonCurrencyMismatch     = "currency_mismatch"         // rail and ledger currencies differ
+	ReasonStatementUnmatched   = "statement_unmatched"       // the bank moved money no decision explains
+	ReasonStatementMissing     = "statement_missing"         // a settlement the bank never reported
+	ReasonStatementMismatch    = "statement_amount_mismatch" // the bank and the decision differ in amount or currency
 )
 
 // Finding is one thing reconciliation could not make agree.

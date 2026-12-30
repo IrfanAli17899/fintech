@@ -26,6 +26,7 @@ type Module struct {
 func New(db *database.DB) *Module {
 	attempts := persistence.NewAttemptRepo(db.DB)
 	decisions := persistence.NewDecisionRepo(db.DB)
+	statements := persistence.NewStatementRepo(db.DB)
 	store := adapters.NewStore(db, attempts, decisions)
 	rails := []ports.Rail{
 		adapters.NullRail{},
@@ -39,8 +40,8 @@ func New(db *database.DB) *Module {
 		canBounce[r.Name()] = r.Properties().CanBounce
 	}
 	return &Module{
-		registry:  adapters.NewRegistry(db, attempts, decisions, rails...),
-		simulator: adapters.NewSimulator(store, canBounce),
+		registry:  adapters.NewRegistry(db, attempts, decisions, statements, rails...),
+		simulator: adapters.NewSimulator(store, statements, canBounce),
 	}
 }
 
@@ -82,10 +83,40 @@ func (m *Module) RegisterAdminRoutes(mux *http.ServeMux) {
 		}
 		httpx.NoContent(w, err)
 	})
+	mux.HandleFunc("POST /admin/rails/{rail}/statements", func(w http.ResponseWriter, r *http.Request) {
+		n, err := m.simulator.Statement(r.Context(), r.PathValue("rail"))
+		httpx.Created(w, statementResponse{Lines: n}, simulatorError(err))
+	})
+	mux.HandleFunc("POST /admin/rails/{rail}/statements/lines", func(w http.ResponseWriter, r *http.Request) {
+		body, err := httpx.Decode[statementLineRequest](r)
+		if err == nil && (body.Ref == "" || body.Amount <= 0 || len(body.Currency) != 3 ||
+			(body.Kind != "settle" && body.Kind != "refund") || (body.Kind == "refund") != (body.Key != "")) {
+			err = errdefs.Validationf("INVALID_STATEMENT_LINE", "a line needs ref, a positive amount, a currency, and kind settle, or refund with its key")
+		}
+		if err == nil {
+			err = simulatorError(m.simulator.AddStatementLine(r.Context(), StatementLine{
+				Rail: r.PathValue("rail"), Ref: body.Ref, Kind: domain.Kind(body.Kind), Key: body.Key,
+				Amount: body.Amount, Currency: body.Currency,
+			}))
+		}
+		httpx.NoContent(w, err)
+	})
 }
 
 type bounceRequest struct {
 	Reason string `json:"reason"`
+}
+
+type statementResponse struct {
+	Lines int64 `json:"lines"`
+}
+
+type statementLineRequest struct {
+	Ref      string `json:"ref"`
+	Kind     string `json:"kind"`
+	Key      string `json:"key"`
+	Amount   int64  `json:"amount"`
+	Currency string `json:"currency"`
 }
 
 func simulatorError(err error) error {
@@ -98,6 +129,8 @@ func simulatorError(err error) error {
 		return errdefs.Conflictf("ATTEMPT_ALREADY_DECIDED", "the rail has already decided this transfer")
 	case errors.Is(err, domain.ErrCannotBounce):
 		return errdefs.Conflictf("RAIL_CANNOT_BOUNCE", "this rail does not bounce transfers")
+	case errors.Is(err, domain.ErrUnknownRail):
+		return errdefs.NotFoundf("UNKNOWN_RAIL", "no such rail")
 	default:
 		return err
 	}

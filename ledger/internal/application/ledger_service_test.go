@@ -2451,3 +2451,124 @@ func TestBalance_UnknownAccount(t *testing.T) {
 		t.Fatalf("want ACCOUNT_NOT_FOUND, got %v", err)
 	}
 }
+
+// ---- balance checkpoints ----
+
+// checkpointOff counts accounts whose checkpoint differs from the balance
+// cache; right after advancing past every row they must agree.
+func (f fixture) checkpointOff(t *testing.T) int {
+	t.Helper()
+	var n int
+	must(t, f.db.QueryRowContext(f.ctx, `
+		SELECT count(*) FROM ledger.balances b
+		LEFT JOIN ledger.balance_checkpoints c ON c.account_id = b.account_id
+		WHERE b.debits <> COALESCE(c.debits, 0) OR b.credits <> COALESCE(c.credits, 0)
+		   OR b.pending_debits <> COALESCE(c.pending_debits, 0) OR b.pending_credits <> COALESCE(c.pending_credits, 0)`).Scan(&n))
+	return n
+}
+
+func (f fixture) advanceAll(t *testing.T) {
+	t.Helper()
+	_, _, err := f.svc.AdvanceCheckpoint(f.ctx, time.Now().Add(time.Hour))
+	must(t, err)
+}
+
+func TestCheckpoint_FoldsClosesAcrossTheWatermark(t *testing.T) {
+	f := setup(t)
+	f.drain(t)
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	shop := f.account(t, domain.AccountLiability)
+	f.post(t, transfer(cash, ali, 10000, uuid.NewString()))
+	voided := f.post(t, hold(ali, shop, 500, uuid.NewString()))
+	captured := f.post(t, hold(ali, shop, 700, uuid.NewString()))
+	_, _, err := f.svc.Capture(f.ctx, application.CaptureCommand{HoldID: captured.ID, Amount: 300, IdempotencyKey: uuid.NewString()})
+	must(t, err)
+	card := cardHold(t, f)
+	f.advanceAll(t)
+	if n := f.checkpointOff(t); n != 0 {
+		t.Fatalf("%d accounts off after the first advance", n)
+	}
+
+	// every hold above closes after the watermark: its old entries change
+	// meaning without a new entry being written
+	_, _, err = f.svc.Void(f.ctx, application.VoidCommand{HoldID: voided.ID, IdempotencyKey: uuid.NewString()})
+	must(t, err)
+	_, _, err = f.svc.Capture(f.ctx, application.CaptureCommand{HoldID: captured.ID, Amount: 100, Final: true, IdempotencyKey: uuid.NewString()})
+	must(t, err)
+	f.settle(t, card.ID)
+	settled, _ := settledCardPayment(t, f)
+	_, _, err = f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: settled.ID, Amount: 1000, IdempotencyKey: uuid.NewString()})
+	must(t, err)
+
+	rep, err := f.svc.Reconcile(f.ctx, time.Now().Add(time.Hour))
+	must(t, err)
+	for _, x := range rep.Findings {
+		if x.Kind == domain.FindingBalanceDrift || x.Kind == domain.FindingTrialBalance {
+			t.Fatalf("healthy ledger reported: %+v", x)
+		}
+	}
+	f.advanceAll(t)
+	if n := f.checkpointOff(t); n != 0 {
+		t.Fatalf("%d accounts off after folding the closes", n)
+	}
+	f.verifyClean(t)
+}
+
+func TestCheckpoint_DriftIsFoundAndAStaleCheckpointIsNot(t *testing.T) {
+	f := setup(t)
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	f.post(t, transfer(cash, ali, 1000, uuid.NewString()))
+	f.advanceAll(t)
+
+	driftOn := func() []uuid.UUID {
+		rep, err := f.svc.Reconcile(f.ctx, time.Now().Add(time.Hour))
+		must(t, err)
+		var out []uuid.UUID
+		for _, x := range rep.Findings {
+			if x.Kind == domain.FindingBalanceDrift && strings.Contains(x.Detail, ali.String()) {
+				out = append(out, ali)
+			}
+		}
+		return out
+	}
+
+	// a stale checkpoint narrows the search wrongly; the entries still decide
+	_, err := f.db.ExecContext(f.ctx, `UPDATE ledger.balance_checkpoints SET credits = credits + 7 WHERE account_id = $1`, ali)
+	must(t, err)
+	if d := driftOn(); len(d) != 0 {
+		t.Fatal("a stale checkpoint alone must not report drift")
+	}
+	must(t, f.svc.RebuildBalances(f.ctx))
+	if n := f.checkpointOff(t); n != 0 {
+		t.Fatalf("rebuild must reset the checkpoint, %d accounts off", n)
+	}
+
+	// a cache that no longer matches its entries is drift
+	_, err = f.db.ExecContext(f.ctx, `UPDATE ledger.balances SET credits = credits + 7 WHERE account_id = $1`, ali)
+	must(t, err)
+	if d := driftOn(); len(d) != 1 {
+		t.Fatal("want balance_drift on the corrupted account")
+	}
+	must(t, f.svc.RebuildBalances(f.ctx))
+	f.verifyClean(t)
+}
+
+func TestReconcile_StatementBreaksAreFindings(t *testing.T) {
+	f := setup(t)
+	f.drain(t)
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	x := transfer(cash, ali, 300, uuid.NewString())
+	x.Kind, x.Rail = kindTopup, "raast"
+	h := f.post(t, x)
+	f.applyAll(t, time.Now())
+
+	var ref string
+	must(t, f.db.QueryRowContext(f.ctx, `SELECT ref FROM rails.attempts WHERE transaction_id = $1`, h.ID).Scan(&ref))
+	must(t, f.sim.AddStatementLine(f.ctx, rails.StatementLine{Rail: "raast", Ref: ref, Kind: "settle", Amount: 299, Currency: "PKR"}))
+	if fs := f.reconcileLater(t, h.ID); !hasFinding(fs, domain.FindingStatement, domain.ReasonStatementMismatch) {
+		t.Fatalf("want statement_amount_mismatch, got %+v", fs)
+	}
+}

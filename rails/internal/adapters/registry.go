@@ -12,14 +12,15 @@ import (
 )
 
 type Registry struct {
-	rails     map[string]ports.Rail
-	attempts  *persistence.AttemptRepo
-	decisions *persistence.DecisionRepo
-	tx        database.TxRunner
+	rails      map[string]ports.Rail
+	attempts   *persistence.AttemptRepo
+	decisions  *persistence.DecisionRepo
+	statements *persistence.StatementRepo
+	tx         database.TxRunner
 }
 
-func NewRegistry(tx database.TxRunner, attempts *persistence.AttemptRepo, decisions *persistence.DecisionRepo, rails ...ports.Rail) *Registry {
-	r := &Registry{tx: tx, attempts: attempts, decisions: decisions, rails: make(map[string]ports.Rail, len(rails))}
+func NewRegistry(tx database.TxRunner, attempts *persistence.AttemptRepo, decisions *persistence.DecisionRepo, statements *persistence.StatementRepo, rails ...ports.Rail) *Registry {
+	r := &Registry{tx: tx, attempts: attempts, decisions: decisions, statements: statements, rails: make(map[string]ports.Rail, len(rails))}
 	for _, x := range rails {
 		r.rails[x.Name()] = x
 	}
@@ -111,4 +112,19 @@ func deref(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+func (r *Registry) StatementBreaks(ctx context.Context, before time.Time) ([]ports.StatementBreak, error) {
+	breaks, err := r.statements.Breaks(ctx, before)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ports.StatementBreak, len(breaks))
+	for i, b := range breaks {
+		out[i] = ports.StatementBreak{
+			Reason: b.Reason, Rail: b.Rail, Ref: b.Ref, Kind: ports.OutcomeKind(b.Kind), Key: b.Key,
+			TransactionID: b.TransactionID, RailAmount: b.RailAmount, BankAmount: b.BankAmount, Currency: b.Currency,
+		}
+	}
+	return out, nil
 }

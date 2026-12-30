@@ -82,3 +82,29 @@ BEGIN
   EXECUTE format('REVOKE DELETE, TRUNCATE ON rails.attempts FROM %I', current_user);
   EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON rails.decisions FROM %I', current_user);
 END $$;
+
+-- The bank's statement: what actually moved through each rail's settlement
+-- account, as imported. Insert-only, like any record received from outside.
+-- Reconciliation matches every line with a settled decision (three-way: the
+-- ledger against the rail's decisions, the decisions against the bank).
+CREATE TABLE rails.statement_lines (
+  id          UUID PRIMARY KEY DEFAULT uuidv7(),
+  rail        TEXT NOT NULL,
+  ref         TEXT NOT NULL,              -- the end-to-end reference the rail gave the bank
+  kind        rails.decision_kind NOT NULL CHECK (kind <> 'cancel'), -- a cancel moves no money
+  key         TEXT NOT NULL DEFAULT '',   -- refunds: which refund
+  amount      BIGINT NOT NULL CHECK (amount > 0),
+  currency    CHAR(3) NOT NULL,
+  imported_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX statement_lines_match_idx ON rails.statement_lines(ref, kind, key);
+CREATE INDEX statement_lines_rail_idx ON rails.statement_lines(rail, imported_at DESC);
+
+CREATE TRIGGER statement_lines_immutable BEFORE UPDATE OR DELETE ON rails.statement_lines
+  FOR EACH ROW EXECUTE FUNCTION rails.reject_mutation();
+CREATE TRIGGER statement_lines_no_truncate BEFORE TRUNCATE ON rails.statement_lines
+  FOR EACH STATEMENT EXECUTE FUNCTION rails.reject_mutation();
+DO $$
+BEGIN
+  EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON rails.statement_lines FROM %I', current_user);
+END $$;
