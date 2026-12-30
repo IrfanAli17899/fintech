@@ -19,7 +19,7 @@ type RelayStats struct{ Claimed, Sent, Failed int }
 // the row off; the rest of the batch goes on.
 func (s *Service) RelayOutbox(ctx context.Context, now time.Time, batchSize int) (RelayStats, error) {
 	lease := time.Duration(batchSize)*railCallBudget + leaseSlack
-	msgs, err := s.stores.Outbox.ClaimDue(ctx, now, lease, batchSize)
+	msgs, err := s.stores.RailCommands.ClaimDue(ctx, now, lease, batchSize)
 	st := RelayStats{Claimed: len(msgs)}
 	if err != nil {
 		return st, err
@@ -28,20 +28,20 @@ func (s *Service) RelayOutbox(ctx context.Context, now time.Time, batchSize int)
 		if err := s.send(ctx, m); err != nil {
 			st.Failed++
 			slog.WarnContext(ctx, "rail command failed", "command", m.Command, "rail", m.Rail, "transaction_id", m.TransactionID, "error", err)
-			if err := s.stores.Outbox.RecordFailure(ctx, m.ID, err.Error()); err != nil {
+			if err := s.stores.RailCommands.RecordFailure(ctx, m.ID, err.Error()); err != nil {
 				return st, err
 			}
 			continue
 		}
 		st.Sent++
-		if err := s.stores.Outbox.MarkSent(ctx, m.ID); err != nil {
+		if err := s.stores.RailCommands.MarkSent(ctx, m.ID); err != nil {
 			return st, err
 		}
 	}
 	return st, nil
 }
 
-func (s *Service) send(ctx context.Context, m domain.OutboxMessage) error {
+func (s *Service) send(ctx context.Context, m domain.RailCommand) error {
 	rail, ok := s.rails.Get(m.Rail)
 	if !ok {
 		return domain.ErrUnknownRail(m.Rail)

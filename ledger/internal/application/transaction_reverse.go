@@ -85,7 +85,7 @@ func (s *Service) Reverse(ctx context.Context, cmd ReverseCommand) (*domain.Tran
 		// the child's id is the refund's key at the rail, so the outcome
 		// worker knows which child to settle or void
 		railID := original.RailTransactionID()
-		return created, r.Outbox.Enqueue(ctx, domain.OutboxMessage{
+		return created, r.RailCommands.Enqueue(ctx, domain.RailCommand{
 			Command: domain.CommandRefund, Rail: created.Rail, TransactionID: created.ID,
 			OriginalID: &railID, Amount: created.Total(),
 		})

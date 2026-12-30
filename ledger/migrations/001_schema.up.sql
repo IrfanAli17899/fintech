@@ -194,11 +194,11 @@ CREATE TABLE ledger.idempotency_keys (
 );
 CREATE INDEX idempotency_keys_api_age_idx ON ledger.idempotency_keys(created_at) WHERE scope = 'api';
 
--- The outbox: what the ledger has to tell a rail, written in the same
+-- Rail commands, the ledger's outbox: what it has to tell a rail, written in the same
 -- transaction as the money it is about, so a commit can never leave a rail
 -- uninformed. The relay job sends each row through the Rail port with a
 -- lease and backoff. Rows are work state, not ledger history.
-CREATE TABLE ledger.outbox (
+CREATE TABLE ledger.rail_commands (
   id              UUID PRIMARY KEY DEFAULT uuidv7(),
   command         ledger.rail_command NOT NULL,
   rail            TEXT NOT NULL,
@@ -214,10 +214,10 @@ CREATE TABLE ledger.outbox (
   next_attempt_at TIMESTAMPTZ,
   last_error      TEXT,
   UNIQUE (command, transaction_id),
-  CONSTRAINT outbox_original_for_refunds CHECK ((command = 'refund') = (original_id IS NOT NULL)),
-  CONSTRAINT outbox_initiate_complete CHECK ((command = 'initiate') = (currency IS NOT NULL AND kind IS NOT NULL))
+  CONSTRAINT rail_commands_original_for_refunds CHECK ((command = 'refund') = (original_id IS NOT NULL)),
+  CONSTRAINT rail_commands_initiate_complete CHECK ((command = 'initiate') = (currency IS NOT NULL AND kind IS NOT NULL))
 );
-CREATE INDEX outbox_due_idx ON ledger.outbox(next_attempt_at NULLS FIRST, created_at) WHERE sent_at IS NULL;
+CREATE INDEX rail_commands_due_idx ON ledger.rail_commands(next_attempt_at NULLS FIRST, created_at) WHERE sent_at IS NULL;
 
 -- an internal hold whose expiry failed, so the expirer retries it later
 -- instead of stopping on it. Work state, not history: cleared once it expires

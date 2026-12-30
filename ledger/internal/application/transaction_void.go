@@ -77,7 +77,7 @@ func (s *Service) void(ctx context.Context, r persistence.Stores, cmd VoidComman
 		if rail, ok := s.rails.Get(h.Rail); !ok || !rail.Properties().CanCancel {
 			return nil, domain.ErrRailCannotCancel(h.ID, h.Rail)
 		}
-		return h, r.Outbox.Enqueue(ctx, domain.OutboxMessage{
+		return h, r.RailCommands.Enqueue(ctx, domain.RailCommand{
 			Command: domain.CommandCancel, Rail: h.Rail, TransactionID: h.ID, Amount: h.Total(),
 		})
 	}

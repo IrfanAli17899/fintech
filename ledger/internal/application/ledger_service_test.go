@@ -1145,7 +1145,7 @@ func TestPost_UnknownRail(t *testing.T) {
 func (f fixture) outboxRows(t *testing.T, id uuid.UUID) (queued, sent int) {
 	t.Helper()
 	must(t, f.db.QueryRowContext(f.ctx, `
-		SELECT count(*), count(sent_at) FROM ledger.outbox WHERE transaction_id = $1`, id).Scan(&queued, &sent))
+		SELECT count(*), count(sent_at) FROM ledger.rail_commands WHERE transaction_id = $1`, id).Scan(&queued, &sent))
 	return
 }
 
@@ -1334,7 +1334,7 @@ func TestVoidAndCapture_RailManagedHold(t *testing.T) {
 		t.Fatalf("void must not resolve a rail hold directly: %s", v.Status)
 	}
 	var n int
-	must(t, f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM ledger.outbox WHERE command = 'cancel' AND transaction_id = $1`, h.ID).Scan(&n))
+	must(t, f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM ledger.rail_commands WHERE command = 'cancel' AND transaction_id = $1`, h.ID).Scan(&n))
 	if n != 1 {
 		t.Fatalf("want a queued cancel, got %d", n)
 	}

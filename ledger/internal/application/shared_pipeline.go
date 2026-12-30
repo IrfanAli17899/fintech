@@ -36,7 +36,7 @@ func (s *Service) post(ctx context.Context, r persistence.Stores, t domain.Trans
 	if err != nil || !initiate {
 		return created, err
 	}
-	return created, r.Outbox.Enqueue(ctx, domain.OutboxMessage{
+	return created, r.RailCommands.Enqueue(ctx, domain.RailCommand{
 		Command: domain.CommandInitiate, Rail: created.Rail, TransactionID: created.ID,
 		Amount: created.Total(), Currency: currency, Kind: created.Kind,
 	})

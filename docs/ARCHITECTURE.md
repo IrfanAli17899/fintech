@@ -169,7 +169,7 @@ Each job takes its "now" from the database (see Decisions).
 - rail-backed holds are resolved by their rail only: never by the expirer,
   never by an HTTP capture; an HTTP void asks the rail to cancel
 - the ledger tells rails through an outbox: a post, void or refund writes
-  its rail command to `ledger.outbox` in the same transaction as the money,
+  its rail command to `ledger.rail_commands` in the same transaction as the money,
   and the `rail-outbox` job sends it after commit. A commit can never leave
   a rail uninformed, a rail can never act on money the ledger did not
   commit, and every rail-backed write answers pending

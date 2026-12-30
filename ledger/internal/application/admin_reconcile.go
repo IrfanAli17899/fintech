@@ -56,7 +56,7 @@ func (s *Service) Reconcile(ctx context.Context, at time.Time) (*domain.Reconcil
 		after = page[len(page)-1].Ref
 	}
 
-	stuck, err := s.stores.Outbox.Stuck(ctx, stuckAfter)
+	stuck, err := s.stores.RailCommands.Stuck(ctx, stuckAfter)
 	if err != nil {
 		return nil, err
 	}
