@@ -15,6 +15,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/irfanali17899/fintech/ledger"
+	"github.com/irfanali17899/fintech/ledger/api"
+	"github.com/irfanali17899/fintech/ledger/internal/adapter"
 	"github.com/irfanali17899/fintech/ledger/internal/application"
 	"github.com/irfanali17899/fintech/ledger/internal/domain"
 	"github.com/irfanali17899/fintech/ledger/internal/persistence"
@@ -1126,6 +1128,161 @@ func TestExpireHolds_LeavesRailBackedAlone(t *testing.T) {
 	}
 }
 
+// ---- managed transactions ----
+
+func managedHold(t *testing.T, f fixture, l api.Ledger, from, to uuid.UUID, amt int64, expires *time.Time) api.Transaction {
+	t.Helper()
+	res, err := l.Post(api.AsModule(f.ctx, "payments"), api.PostTransaction{
+		IdempotencyKey: uuid.NewString(), Kind: "payment", Status: string(domain.TransactionStatusPending),
+		Managed: true, ExpiresAt: expires,
+		Entries: []api.EntryInput{
+			{AccountID: from, Amount: amt, Direction: string(domain.EntryDirectionDebit)},
+			{AccountID: to, Amount: amt, Direction: string(domain.EntryDirectionCredit)},
+		},
+	})
+	must(t, err)
+	if res.Transaction.ManagedBy != "payments" {
+		t.Fatalf("managed_by = %q, want payments", res.Transaction.ManagedBy)
+	}
+	return res.Transaction
+}
+
+func TestManaged_OnlyItsModuleChangesIt(t *testing.T) {
+	f := setup(t)
+	l := adapter.NewLedger(f.svc)
+	pay := api.AsModule(f.ctx, "payments")
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	shop := f.account(t, domain.AccountLiability)
+	f.post(t, transfer(cash, ali, 1000, uuid.NewString()))
+	h := managedHold(t, f, l, ali, shop, 500, nil)
+
+	// no caller (the HTTP transport never marks one) and the wrong module
+	for name, ctx := range map[string]context.Context{"no caller": f.ctx, "wallet": api.AsModule(f.ctx, "wallet")} {
+		_, err := l.Capture(ctx, api.Capture{IdempotencyKey: uuid.NewString(), HoldID: h.ID, Amount: 100})
+		if !errdefs.Is(err, codes.TransactionManaged) {
+			t.Fatalf("%s capture: want TRANSACTION_MANAGED, got %v", name, err)
+		}
+		_, err = l.Void(ctx, api.Void{IdempotencyKey: uuid.NewString(), HoldID: h.ID})
+		if !errdefs.Is(err, codes.TransactionManaged) {
+			t.Fatalf("%s void: want TRANSACTION_MANAGED, got %v", name, err)
+		}
+		_, err = l.Settle(ctx, api.Settle{IdempotencyKey: uuid.NewString(), TransactionID: h.ID})
+		if !errdefs.Is(err, codes.TransactionManaged) {
+			t.Fatalf("%s settle: want TRANSACTION_MANAGED, got %v", name, err)
+		}
+	}
+
+	c, err := l.Capture(pay, api.Capture{IdempotencyKey: uuid.NewString(), HoldID: h.ID, Amount: 100})
+	must(t, err)
+	if c.Transaction.ManagedBy != "payments" {
+		t.Fatalf("capture child managed_by = %q, want payments", c.Transaction.ManagedBy)
+	}
+	_, err = l.Settle(pay, api.Settle{IdempotencyKey: uuid.NewString(), TransactionID: h.ID})
+	if !errdefs.Is(err, codes.HoldPartiallyCaptured) {
+		t.Fatalf("settle after capture: want HOLD_PARTIALLY_CAPTURED, got %v", err)
+	}
+	_, err = l.Void(pay, api.Void{IdempotencyKey: uuid.NewString(), HoldID: h.ID})
+	must(t, err)
+
+	// a posted capture is reversed only by its module too
+	_, err = l.Reverse(f.ctx, api.Reverse{IdempotencyKey: uuid.NewString(), TransactionID: c.Transaction.ID, Kind: "refund"})
+	if !errdefs.Is(err, codes.TransactionManaged) {
+		t.Fatalf("reverse: want TRANSACTION_MANAGED, got %v", err)
+	}
+	r, err := l.Reverse(pay, api.Reverse{IdempotencyKey: uuid.NewString(), TransactionID: c.Transaction.ID, Kind: "refund"})
+	must(t, err)
+	if r.Transaction.ManagedBy != "payments" {
+		t.Fatalf("refund managed_by = %q, want payments", r.Transaction.ManagedBy)
+	}
+	if b := f.balance(t, ali); b.Posted != 1000 || b.PendingOut != 0 {
+		t.Fatalf("ali: %+v", b)
+	}
+	f.verifyClean(t)
+}
+
+func TestManaged_PostNeedsACaller(t *testing.T) {
+	f := setup(t)
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	_, err := adapter.NewLedger(f.svc).Post(f.ctx, api.PostTransaction{
+		IdempotencyKey: uuid.NewString(), Kind: "topup", Managed: true,
+		Entries: []api.EntryInput{
+			{AccountID: cash, Amount: 1, Direction: string(domain.EntryDirectionDebit)},
+			{AccountID: ali, Amount: 1, Direction: string(domain.EntryDirectionCredit)},
+		},
+	})
+	if !errdefs.Is(err, codes.CallerRequired) {
+		t.Fatalf("want CALLER_REQUIRED, got %v", err)
+	}
+}
+
+func TestManaged_SettlePostsInPlace(t *testing.T) {
+	f := setup(t)
+	l := adapter.NewLedger(f.svc)
+	pay := api.AsModule(f.ctx, "payments")
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	shop := f.account(t, domain.AccountLiability)
+	f.post(t, transfer(cash, ali, 1000, uuid.NewString()))
+	h := managedHold(t, f, l, ali, shop, 400, nil)
+
+	key := uuid.NewString()
+	s, err := l.Settle(pay, api.Settle{IdempotencyKey: key, TransactionID: h.ID})
+	must(t, err)
+	if s.Transaction.ID != h.ID || s.Transaction.Status != string(domain.TransactionStatusPosted) || s.Transaction.PostedAt == nil {
+		t.Fatalf("settle: %+v", s.Transaction)
+	}
+	again, err := l.Settle(pay, api.Settle{IdempotencyKey: key, TransactionID: h.ID})
+	must(t, err)
+	if !again.Replayed {
+		t.Fatal("settle replay not marked replayed")
+	}
+	if b := f.balance(t, ali); b.Posted != 600 || b.PendingOut != 0 {
+		t.Fatalf("ali: %+v", b)
+	}
+	if b := f.balance(t, shop); b.Posted != 400 || b.PendingIn != 0 {
+		t.Fatalf("shop: %+v", b)
+	}
+	f.verifyClean(t)
+}
+
+func TestExpireHolds_LeavesManagedAlone(t *testing.T) {
+	f := setup(t)
+	l := adapter.NewLedger(f.svc)
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	shop := f.account(t, domain.AccountLiability)
+	f.post(t, transfer(cash, ali, 1000, uuid.NewString()))
+	past := time.Now().Add(-time.Minute)
+	h := managedHold(t, f, l, ali, shop, 500, &past)
+
+	f.expireAll(t, time.Now())
+	got, err := f.svc.GetTransaction(f.ctx, h.ID)
+	must(t, err)
+	if got.Status != domain.TransactionStatusPending {
+		t.Fatalf("managed hold expired by the ledger: %s", got.Status)
+	}
+}
+
+func TestBackstop_ChildIsManagedLikeItsParent(t *testing.T) {
+	f := setup(t)
+	l := adapter.NewLedger(f.svc)
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	shop := f.account(t, domain.AccountLiability)
+	f.post(t, transfer(cash, ali, 1000, uuid.NewString()))
+	h := managedHold(t, f, l, ali, shop, 500, nil)
+
+	for _, by := range []any{nil, "wallet"} {
+		_, err := f.db.ExecContext(f.ctx, `
+			INSERT INTO ledger.transactions (kind, relation, parent_id, managed_by) VALUES ('voids', 'voids', $1, $2)`, h.ID, by)
+		if err == nil || !strings.Contains(err.Error(), "managed like its parent") {
+			t.Fatalf("close managed by %v: want refusal, got %v", by, err)
+		}
+	}
+}
+
 // ---- rails ----
 
 func TestPost_UnknownRail(t *testing.T) {
@@ -1520,7 +1677,7 @@ func TestOutcomes_CrashBetweenApplyAndAckIsAReplay(t *testing.T) {
 	must(t, f.sim.Settle(f.ctx, h.ID))
 
 	// the worker applied the decision, then crashed before acking it
-	_, _, err := f.svc.Settle(f.ctx, h.ID)
+	_, _, err := f.svc.SettleRail(f.ctx, h.ID)
 	must(t, err)
 
 	if st := f.applyAll(t, time.Now()); st.Settled != 1 || st.Diverged != 0 {

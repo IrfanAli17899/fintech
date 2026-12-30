@@ -119,7 +119,7 @@ func (s *Service) applyOutcome(ctx context.Context, o ports.Outcome) (string, er
 	)
 	switch {
 	case o.Kind == ports.OutcomeSettle && o.Decision == ports.DecisionSettled:
-		_, _, err = s.Settle(ctx, o.TransactionID)
+		_, _, err = s.SettleRail(ctx, o.TransactionID)
 		result = resultSettled
 	case o.Kind == ports.OutcomeSettle && o.Decision == ports.DecisionBounced:
 		_, _, err = s.Bounce(ctx, o.TransactionID, o.Reason)
@@ -138,7 +138,7 @@ func (s *Service) applyOutcome(ctx context.Context, o ports.Outcome) (string, er
 		case ports.DecisionSettled:
 			// not refund-settle: 21a settled refunds by Capture under that key,
 			// and reusing it with a different request would never succeed
-			_, _, err = s.postPending(ctx, childID, "refund-post:"+o.Key)
+			_, _, err = s.Settle(ctx, SettleCommand{ID: childID, IdempotencyKey: "refund-post:" + o.Key, System: true})
 			result = resultRefunded
 		case ports.DecisionBounced:
 			_, _, err = s.systemVoid(ctx, childID, "refund-refuse:"+o.Key, "refund refused: "+o.Reason)

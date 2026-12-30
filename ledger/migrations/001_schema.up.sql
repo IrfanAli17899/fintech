@@ -36,6 +36,9 @@ CREATE TABLE ledger.transactions (
   expires_at    TIMESTAMPTZ,               -- pending only: when an internal hold lapses
   rail          TEXT NOT NULL DEFAULT 'internal' CHECK (rail <> ''), -- internal = never left the ledger
   reason        TEXT,                      -- voids only: expired, bounced: ..., cancelled at rail
+  -- the module that runs this money's lifecycle; only it may capture, void,
+  -- settle or reverse. NULL = any caller. Children carry their parent's
+  managed_by    TEXT CHECK (managed_by <> ''),
   relation      ledger.transaction_relation,
   description   TEXT NOT NULL DEFAULT '',   -- the caller's words, for display
   metadata      JSONB NOT NULL DEFAULT '{}', -- the caller's string tags, for display
@@ -60,7 +63,7 @@ CREATE UNIQUE INDEX transactions_seq_idx ON ledger.transactions(seq);
 -- what every read sees: money transactions with their derived status.
 -- posted_at is when it became posted; status_reason is why it was voided
 CREATE VIEW ledger.transactions_current AS
-SELECT t.id, t.kind, t.relation, t.parent_id, t.rail, t.expires_at, t.created_at,
+SELECT t.id, t.kind, t.relation, t.parent_id, t.rail, t.managed_by, t.expires_at, t.created_at,
   t.description, t.metadata, t.effective_at,
   (CASE
     WHEN NOT t.pending THEN 'posted'
@@ -293,6 +296,24 @@ CREATE TRIGGER transactions_close_pending_only
   BEFORE INSERT ON ledger.transactions
   FOR EACH ROW WHEN (NEW.relation IN ('settles', 'voids'))
   EXECUTE FUNCTION ledger.assert_closes_pending();
+
+-- a child is managed by whoever manages its parent, so a capture, refund or
+-- close can never slip a managed transaction out of its module's hands
+CREATE FUNCTION ledger.assert_parent_manager() RETURNS trigger AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM ledger.transactions
+                 WHERE id = NEW.parent_id AND managed_by IS NOT DISTINCT FROM NEW.managed_by) THEN
+    RAISE EXCEPTION 'transaction % must be managed like its parent %', NEW.id, NEW.parent_id
+      USING ERRCODE = 'restrict_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER transactions_child_managed_like_parent
+  BEFORE INSERT ON ledger.transactions
+  FOR EACH ROW WHEN (NEW.parent_id IS NOT NULL)
+  EXECUTE FUNCTION ledger.assert_parent_manager();
 
 -- Every transaction balances: at least two entries, debits equal to credits,
 -- all in one currency. A settles or voids row moves no money: no entries.

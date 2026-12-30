@@ -12,6 +12,7 @@ type VoidCommand struct {
 	HoldID         uuid.UUID
 	IdempotencyKey string
 	Reason         string
+	Caller         string // the calling module; empty for HTTP
 	System         bool
 }
 
@@ -64,6 +65,9 @@ func (s *Service) voidLocked(ctx context.Context, r persistence.Stores, cmd Void
 func (s *Service) void(ctx context.Context, r persistence.Stores, cmd VoidCommand) (*domain.Transaction, error) {
 	h, err := s.lockPending(ctx, r, cmd.HoldID)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkManager(h, cmd.Caller, cmd.System); err != nil {
 		return nil, err
 	}
 

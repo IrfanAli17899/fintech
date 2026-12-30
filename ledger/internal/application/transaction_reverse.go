@@ -7,7 +7,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/irfanali17899/fintech/ledger/internal/domain"
 	"github.com/irfanali17899/fintech/ledger/internal/persistence"
-	"github.com/irfanali17899/fintech/platform/errdefs"
 )
 
 // ReverseCommand asks for a full (Amount == 0) or partial reversal of a posted transaction.
@@ -16,6 +15,7 @@ type ReverseCommand struct {
 	OriginalID     uuid.UUID
 	Amount         int64
 	IdempotencyKey string
+	Caller         string // the calling module; empty for HTTP
 }
 
 // Reverse posts a refund transaction that undoes all or part of the original.
@@ -35,6 +35,9 @@ func (s *Service) Reverse(ctx context.Context, cmd ReverseCommand) (*domain.Tran
 		}
 		if original.Status != domain.TransactionStatusPosted {
 			return nil, domain.ErrTransactionNotReversible(original.ID, original.Status)
+		}
+		if err := checkManager(original, cmd.Caller, false); err != nil {
+			return nil, err
 		}
 		if original.RailBacked() {
 			if rail, ok := s.rails.Get(original.Rail); !ok || !rail.Properties().Reversible {
@@ -67,6 +70,7 @@ func (s *Service) Reverse(ctx context.Context, cmd ReverseCommand) (*domain.Tran
 			Status:         domain.TransactionStatusPosted,
 			IdempotencyKey: cmd.IdempotencyKey,
 			ParentID:       &original.ID,
+			ManagedBy:      original.ManagedBy,
 			Entries:        original.Reverse(amount, reversedBy),
 		}
 		if original.RailBacked() {
@@ -100,19 +104,38 @@ func (s *Service) Reverse(ctx context.Context, cmd ReverseCommand) (*domain.Tran
 	return created, replayed, nil
 }
 
-// postPending settles a pending refund child in place: its reservation is
-// released and its entries count as posted, on the same row. Only refund
-// children use it. They never have children of their own, so unlike a hold
-// settled through captures, no sum has to skip a posted parent. Idempotent on
-// key, so an outcome re-applied after a crash before its ack is a replay.
-func (s *Service) postPending(ctx context.Context, id uuid.UUID, key string) (*domain.Transaction, bool, error) {
-	posted, replayed, err := s.idempotent(ctx, domain.ScopeSystem, key, domain.HashOf("post-pending", id.String()), func(r persistence.Stores) (*domain.Transaction, error) {
-		h, err := s.lockPending(ctx, r, id)
+type SettleCommand struct {
+	ID             uuid.UUID
+	IdempotencyKey string
+	Caller         string // the calling module; empty for HTTP
+	System         bool
+}
+
+// Settle posts a pending transaction in place: its reservation is released
+// and its entries count as posted, on the same row, closed by a settles row.
+// A hold with captures cannot settle: its captures already posted part of it,
+// and settling the rest in place would count that part twice. Finish such a
+// hold with a final capture. Idempotent on key, so an outcome re-applied
+// after a crash before its ack is a replay.
+func (s *Service) Settle(ctx context.Context, cmd SettleCommand) (*domain.Transaction, bool, error) {
+	hash := domain.HashOf("post-pending", cmd.ID.String())
+	posted, replayed, err := s.idempotent(ctx, domain.ScopeFor(cmd.System), cmd.IdempotencyKey, hash, func(r persistence.Stores) (*domain.Transaction, error) {
+		h, err := s.lockPending(ctx, r, cmd.ID)
 		if err != nil {
 			return nil, err
 		}
-		if h.Relation == nil || *h.Relation != domain.RelationReverses {
-			return nil, errdefs.Internalf(nil, "post pending: %s is not a refund child", h.ID)
+		if err := checkManager(h, cmd.Caller, cmd.System); err != nil {
+			return nil, err
+		}
+		if h.RailBacked() && !cmd.System {
+			return nil, domain.ErrRailManagedHold(h.ID, h.Rail)
+		}
+		capturedBy, err := r.Transactions.ChildAmountsByAccount(ctx, h.ID, domain.RelationCaptures)
+		if err != nil {
+			return nil, err
+		}
+		if h.Consumed(capturedBy) > 0 {
+			return nil, domain.ErrHoldPartiallyCaptured(h.ID)
 		}
 
 		// releaseReservation locks the balance rows; they stay locked for Apply

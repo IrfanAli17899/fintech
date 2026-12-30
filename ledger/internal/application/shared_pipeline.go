@@ -209,4 +209,13 @@ func pendingSums(t domain.Transaction) map[uuid.UUID]domain.AccountSums {
 	return t.SumsByAccount()
 }
 
+// checkManager refuses a change to a managed transaction from anyone but its
+// managing module. System work (the outcome worker) acts for the rail.
+func checkManager(t *domain.Transaction, caller string, system bool) error {
+	if t.ManagedBy != "" && t.ManagedBy != caller && !system {
+		return domain.ErrTransactionManaged(t.ID, t.ManagedBy)
+	}
+	return nil
+}
+
 func ptr[T any](v T) *T { return &v }

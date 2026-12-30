@@ -59,8 +59,11 @@ type PostTransaction struct {
 	Kind           string // the product's own word: topup, pharmacy_sale ...
 	Status         string // "" or StatusPosted posts now; StatusPending places a hold
 	Rail           string // "" = internal
-	ExpiresAt      *time.Time
-	Entries        []EntryInput
+	// Managed hands the transaction's lifecycle to the calling module (see
+	// AsModule): only it may capture, void, settle or reverse it afterwards.
+	Managed   bool
+	ExpiresAt *time.Time
+	Entries   []EntryInput
 	// Description (up to 500 characters) and Metadata (up to 20 string tags)
 	// are kept for display and reporting; the ledger never reads them. Both
 	// are part of the request, so reusing a key with different ones is refused.
@@ -95,6 +98,11 @@ type Void struct {
 	Reason         string
 }
 
+type Settle struct {
+	IdempotencyKey string
+	TransactionID  uuid.UUID
+}
+
 // Result is a write's outcome. Replayed is true when the idempotency key had
 // already been used for the same request and the original result is returned.
 type Result struct {
@@ -110,6 +118,7 @@ type Transaction struct {
 	Status       string
 	StatusReason string
 	Rail         string
+	ManagedBy    string // the module that runs its lifecycle; "" = any caller
 	ExpiresAt    *time.Time
 	CreatedAt    time.Time
 	PostedAt     *time.Time

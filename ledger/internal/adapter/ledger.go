@@ -78,6 +78,12 @@ func (l *Ledger) History(ctx context.Context, accountID uuid.UUID, q api.History
 func (l *Ledger) Post(ctx context.Context, cmd api.PostTransaction) (res api.Result, err error) {
 	ctx, span := traced(ctx, "Post", attribute.String("kind", cmd.Kind), attribute.String("rail", cmd.Rail))
 	defer func() { end(span, resultish{res.Replayed}, err) }()
+	var managedBy string
+	if cmd.Managed {
+		if managedBy = api.CallerModule(ctx); managedBy == "" {
+			return api.Result{}, domain.ErrCallerRequired()
+		}
+	}
 	entries := make([]domain.Entry, len(cmd.Entries))
 	for i, e := range cmd.Entries {
 		entries[i] = domain.Entry{AccountID: e.AccountID, Amount: e.Amount, Direction: domain.EntryDirection(e.Direction)}
@@ -87,6 +93,7 @@ func (l *Ledger) Post(ctx context.Context, cmd api.PostTransaction) (res api.Res
 		Kind:           domain.TransactionKind(cmd.Kind),
 		Status:         domain.TransactionStatus(cmd.Status),
 		Rail:           cmd.Rail,
+		ManagedBy:      managedBy,
 		ExpiresAt:      cmd.ExpiresAt,
 		Entries:        entries,
 		Description:    cmd.Description,
@@ -100,6 +107,7 @@ func (l *Ledger) Reverse(ctx context.Context, cmd api.Reverse) (res api.Result, 
 	defer func() { end(span, resultish{res.Replayed}, err) }()
 	return result(l.svc.Reverse(ctx, application.ReverseCommand{
 		Kind: cmd.Kind, OriginalID: cmd.TransactionID, Amount: cmd.Amount, IdempotencyKey: cmd.IdempotencyKey,
+		Caller: api.CallerModule(ctx),
 	}))
 }
 
@@ -108,6 +116,7 @@ func (l *Ledger) Capture(ctx context.Context, cmd api.Capture) (res api.Result, 
 	defer func() { end(span, resultish{res.Replayed}, err) }()
 	return result(l.svc.Capture(ctx, application.CaptureCommand{
 		HoldID: cmd.HoldID, Amount: cmd.Amount, Final: cmd.Final, IdempotencyKey: cmd.IdempotencyKey,
+		Caller: api.CallerModule(ctx),
 	}))
 }
 
@@ -116,6 +125,15 @@ func (l *Ledger) Void(ctx context.Context, cmd api.Void) (res api.Result, err er
 	defer func() { end(span, resultish{res.Replayed}, err) }()
 	return result(l.svc.Void(ctx, application.VoidCommand{
 		HoldID: cmd.HoldID, Reason: cmd.Reason, IdempotencyKey: cmd.IdempotencyKey,
+		Caller: api.CallerModule(ctx),
+	}))
+}
+
+func (l *Ledger) Settle(ctx context.Context, cmd api.Settle) (res api.Result, err error) {
+	ctx, span := traced(ctx, "Settle")
+	defer func() { end(span, resultish{res.Replayed}, err) }()
+	return result(l.svc.Settle(ctx, application.SettleCommand{
+		ID: cmd.TransactionID, IdempotencyKey: cmd.IdempotencyKey, Caller: api.CallerModule(ctx),
 	}))
 }
 

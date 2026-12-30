@@ -145,6 +145,21 @@ func ErrRailManagedHold(id uuid.UUID, rail string) *errdefs.Error {
 		"transaction %s is held by %s; only the rail can settle or cancel it", id, rail)
 }
 
+func ErrTransactionManaged(id uuid.UUID, by string) *errdefs.Error {
+	return errdefs.Conflictf(codes.TransactionManaged,
+		"transaction %s is managed by %s; change it through %s", id, by, by)
+}
+
+func ErrCallerRequired() *errdefs.Error {
+	return errdefs.Validationf(codes.CallerRequired,
+		"a managed transaction needs a calling module (api.AsModule)")
+}
+
+func ErrHoldPartiallyCaptured(id uuid.UUID) *errdefs.Error {
+	return errdefs.Conflictf(codes.HoldPartiallyCaptured,
+		"transaction %s has captures; finish it with a final capture, not a settle", id)
+}
+
 func ErrRailCannotCancel(id uuid.UUID, rail string) *errdefs.Error {
 	return errdefs.Validationf(codes.RailCannotCancel,
 		"transaction %s is pending on %s, which does not support cancellation; it will settle or bounce", id, rail)

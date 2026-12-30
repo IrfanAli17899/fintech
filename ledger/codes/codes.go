@@ -44,4 +44,7 @@ const (
 	EffectiveAtInFuture      = "EFFECTIVE_AT_IN_FUTURE"
 	EffectiveAtTooOld        = "EFFECTIVE_AT_TOO_OLD"
 	IdempotencyKeyReused     = "IDEMPOTENCY_KEY_REUSED"
+	TransactionManaged       = "TRANSACTION_MANAGED"
+	CallerRequired           = "CALLER_REQUIRED"
+	HoldPartiallyCaptured    = "HOLD_PARTIALLY_CAPTURED"
 )

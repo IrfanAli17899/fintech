@@ -84,6 +84,9 @@ type Transaction struct {
 	EffectiveAt *time.Time
 
 	Rail string // empty = internal
+	// ManagedBy is the module that runs this money's lifecycle; only it may
+	// capture, void, settle or reverse it. Empty = any caller.
+	ManagedBy string
 }
 
 type Entry struct {
@@ -243,7 +246,7 @@ func (t Transaction) Hash() string {
 		relation = string(*t.Relation)
 	}
 	parts := []string{
-		string(t.Kind), string(t.Status), t.Rail, t.Description, stamp(t.EffectiveAt),
+		string(t.Kind), string(t.Status), t.Rail, t.ManagedBy, t.Description, stamp(t.EffectiveAt),
 		parent, relation, stamp(t.ExpiresAt), t.ExpiresAfter.String(),
 		strconv.Itoa(len(t.Metadata)),
 	}

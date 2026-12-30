@@ -16,6 +16,7 @@ type CaptureCommand struct {
 	Amount         int64 // 0 = full
 	Final          bool  // release whatever is left after this capture and close the hold
 	IdempotencyKey string
+	Caller         string // the calling module; empty for HTTP
 	System         bool
 }
 
@@ -24,6 +25,9 @@ func (s *Service) Capture(ctx context.Context, cmd CaptureCommand) (*domain.Tran
 	created, replayed, err := s.idempotent(ctx, domain.ScopeFor(cmd.System), cmd.IdempotencyKey, hash, func(r persistence.Stores) (*domain.Transaction, error) {
 		h, err := s.lockPending(ctx, r, cmd.HoldID)
 		if err != nil {
+			return nil, err
+		}
+		if err := checkManager(h, cmd.Caller, cmd.System); err != nil {
 			return nil, err
 		}
 		// only the outcome worker may capture what a rail owns
@@ -53,6 +57,7 @@ func (s *Service) Capture(ctx context.Context, cmd CaptureCommand) (*domain.Tran
 			IdempotencyKey: cmd.IdempotencyKey,
 			ParentID:       &h.ID,
 			Rail:           h.Rail,
+			ManagedBy:      h.ManagedBy,
 			Entries:        h.Scaled(amount, capturedBy),
 		}
 		if err := child.Validate(); err != nil {
@@ -84,8 +89,8 @@ func (s *Service) Capture(ctx context.Context, cmd CaptureCommand) (*domain.Tran
 	return created, replayed, nil
 }
 
-// Settle posts everything a deferred transaction still holds, once its rail
-// has confirmed the funds. Idempotent on the transaction id.
-func (s *Service) Settle(ctx context.Context, id uuid.UUID) (*domain.Transaction, bool, error) {
+// SettleRail posts everything a deferred transaction still holds, once its
+// rail has confirmed the funds. Idempotent on the transaction id.
+func (s *Service) SettleRail(ctx context.Context, id uuid.UUID) (*domain.Transaction, bool, error) {
 	return s.Capture(ctx, CaptureCommand{HoldID: id, IdempotencyKey: "settle:" + id.String(), System: true})
 }

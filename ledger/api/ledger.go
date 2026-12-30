@@ -39,8 +39,32 @@ type Ledger interface {
 	// cancel won, settled if the rail had already settled it. A rail that
 	// cannot cancel returns codes.RailCannotCancel.
 	Void(ctx context.Context, cmd Void) (Result, error)
+	// Settle posts a pending transaction in place. A hold that already has
+	// captures returns codes.HoldPartiallyCaptured: finish it with a final
+	// Capture.
+	Settle(ctx context.Context, cmd Settle) (Result, error)
 
 	GetTransaction(ctx context.Context, id uuid.UUID) (Transaction, error)
+}
+
+type callerKey struct{}
+
+// AsModule marks ctx as a call from the named module. A transaction posted
+// with Managed belongs to that module, and only calls marked with the same
+// name may change it; any other caller gets codes.TransactionManaged.
+//
+// In one binary this is trust, not security: any module can claim any name.
+// It keeps HTTP callers (whose transport never marks ctx) and mistakes away
+// from a module's money; across a network the name comes from the peer's
+// verified identity instead.
+func AsModule(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, callerKey{}, name)
+}
+
+// CallerModule is the name AsModule put on ctx, or "".
+func CallerModule(ctx context.Context) string {
+	name, _ := ctx.Value(callerKey{}).(string)
+	return name
 }
 
 // LedgerAdmin is for operators: rebuilding and checking derived state.
