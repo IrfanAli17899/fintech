@@ -11,8 +11,9 @@ card, SWIFT and instant bank transfers) sit behind a port the ledger owns.
 
 ## What it does
 
-- **Double-entry, append-only.** Every transaction balances; entries can never
-  change and transactions can never be deleted (enforced by database triggers).
+- **Double-entry, append-only.** Every transaction balances; neither entries
+  nor transactions are ever updated or deleted (enforced by database
+  triggers). A hold is settled or voided by a closing row, not an update.
 - **Idempotent writes.** Every write takes an idempotency key; a retry returns
   the original result, a reused key with a different request is rejected.
 - **Holds.** Reserve funds, capture all or part, void the rest, or let them
@@ -20,10 +21,13 @@ card, SWIFT and instant bank transfers) sit behind a port the ledger owns.
 - **Reversals.** Full or partial refunds, never past the original's total.
 - **Rails.** Internal transfers, instant irreversible rails (Raast, SARIE),
   card (authorize, settle later, cancel, refund) and SWIFT (slow, can bounce).
-- **Two-phase rail outcomes.** The rail decides, the ledger applies, then
-  acknowledges. A crash between the two is finished by the next run.
-- **Reconciliation.** A report and a scheduled job compare every rail attempt
-  with the ledger and name each kind of disagreement.
+- **Outbox both ways.** The ledger queues rail commands in the same
+  transaction as the money and sends them after commit; rails record their
+  own decisions, and the ledger applies each one, then acknowledges. A crash
+  anywhere is finished by the next run.
+- **Three-way reconciliation.** Ledger against rail decisions, decisions
+  against the bank's statement, and the balance cache against the entries
+  through checkpoints, so the check does not rescan all of history.
 
 ## Architecture
 
@@ -69,7 +73,8 @@ found a real bug in a migration written two stories earlier.
 
 ## Run it
 
-Requires Go 1.26 and Docker.
+Requires Go 1.26 and Docker. Postgres is 18 (for `uuidv7()`); its data lives
+in the `pgdata18` volume, so data from an older local volume is not carried over.
 
 ```bash
 make up      # Postgres in Docker
@@ -85,7 +90,7 @@ wins. A misconfigured start fails with every problem listed.
 curl -s localhost:4000/accounts -d '{"owner_type":"system","owner_id":"cash","currency":"PKR","type":"asset"}'
 curl -s localhost:4000/accounts -d '{"owner_type":"customer","owner_id":"ali","currency":"PKR","type":"liability"}'
 
-# top up Ali by card: comes back pending until the card rail settles it
+# top up Ali by card: comes back pending; the outbox tells the card rail
 curl -s localhost:4000/transactions -d '{
   "kind": "topup", "rail": "card", "idempotency_key": "topup-1",
   "entries": [
@@ -93,8 +98,15 @@ curl -s localhost:4000/transactions -d '{
     {"account_id": "<ali id>",  "amount": 5000, "direction": "credit"}
   ]}'
 
+# play the card network: it settles the transfer (admin listener, ADMIN_ADDR)
+curl -s -X POST localhost:4001/admin/rails/transactions/<topup id>/settle
+
+# within ~10s the outcome worker applies it: pending_in moves to posted
 curl -s localhost:4000/accounts/<ali id>/balance
-curl -s localhost:4001/admin/reconciliation   # admin listener (ADMIN_ADDR)
+
+# play the bank: a statement of what settled, then reconcile all three
+curl -s -X POST localhost:4001/admin/rails/card/statements
+curl -s localhost:4001/admin/reconciliation
 ```
 
 | Endpoint | |
@@ -104,7 +116,9 @@ curl -s localhost:4001/admin/reconciliation   # admin listener (ADMIN_ADDR)
 | `POST /transactions`, `GET /transactions/{id}` | post, read |
 | `POST /transactions/{id}/reverse` · `/capture` · `/void` | refund, settle a hold, release a hold |
 | `GET /admin/balances/verify`, `POST /admin/balances/rebuild` | balance cache (admin listener) |
-| `GET /admin/reconciliation` | rail vs ledger report (admin listener) |
+| `GET /admin/reconciliation` | ledger vs rail vs bank report (admin listener) |
+| `POST /admin/rails/transactions/{id}/settle` · `/bounce` | simulator: the network decides (admin listener) |
+| `POST /admin/rails/{rail}/statements` · `/statements/lines` | simulator: the bank's statement, or one line of it (admin listener) |
 
 Amounts are integers in minor units.
 
@@ -158,8 +172,7 @@ repository, each depending on the others only through their `api/`:
 - **Build 3, marketplace and lending:** `settlement` (multi-leg orders,
   merchant payouts, clawback after chargebacks), `lending` (BNPL: credit
   lines, installment schedules, collection), `promotions` (vouchers, cashback)
-- **Capstone:** an outbox so rails are called after the ledger commits,
-  domain events, reconciliation against provider settlement files,
-  reporting, observability, load numbers
+- **Capstone:** domain events, real settlement file formats, reporting,
+  load numbers
 - **Build 4, distributed:** the same `api` interfaces served over gRPC from
   separate binaries, events through Kafka, sagas with reversal as compensation

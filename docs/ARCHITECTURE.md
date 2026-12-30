@@ -12,10 +12,8 @@ the code.
 
 - planned features: the wallet module (first consumer of `api.Ledger`)
 - known limits, deliberately out of scope for now: no authentication on any
-  endpoint; rails are simulators; the outbox (see
-  Decisions) is not built, so a rail can hold an attempt the ledger never
-  committed, which reconciliation reports as `orphan_attempt`; no
-  chargebacks yet: the card rail supports merchant refunds, and
+  endpoint; rails and the bank are simulators, driven from the admin
+  listener; no chargebacks yet: the card rail supports merchant refunds, and
   rail-initiated reversals arrive with disputes in Build 2
 
 ## Layout
@@ -92,9 +90,10 @@ reconciliation.
 ## Modules
 
 ```
-ledger   accounts, transactions, entries, balances, idempotency_keys; rails as an outbound port
-rails    attempts and outcomes; implements ledger/ports (internal, rtp, card, swift);
-         acts as the ledger's outbox for rail outcomes
+ledger   accounts, transactions, entries, balances, idempotency_keys, the outbox of
+         rail commands, balance checkpoints; rails as an outbound port
+rails    attempts, decisions, deliveries, bank statement lines; implements ledger/ports
+         (internal, rtp, card, swift); a simulator plays the networks and the bank
 wallet   planned: operations; depends on ledger/api.Ledger only, never on rails.
          Picks a rail by name on the ledger call (topup, transfer, pay, refund)
 ```
@@ -112,10 +111,16 @@ and depends on others only through their `api/`; nothing depends on a vertical.
   (`ADMIN_ADDR`, default `127.0.0.1:4001`); `Module` has no accessor for it,
   so no other module can receive it.
 - `codes`: every error code a caller can receive. Renaming one is a breaking change.
-- `ports.Rail` / `ports.RailRegistry`: what the ledger needs from rails. The
-  registry hands out due outcomes under a lease (`ClaimDue`), takes the
-  ledger's ack (`MarkApplied`) and failures (`RecordFailure`), and pages
-  attempts for reconciliation (`Attempts`).
+- `ports.Rail` / `ports.RailRegistry`: what the ledger needs from rails. A
+  rail is told three things, each keyed by the ledger's transaction id:
+  `Initiate`, `Cancel`, `Reverse`. An error means "try again"; a refusal is
+  not an error but a decision the rail records. The registry hands out
+  decisions to apply under a lease (`ClaimDue`), takes the ledger's ack
+  (`MarkApplied`) and failures (`RecordFailure`), pages attempts for
+  reconciliation (`Attempts`), and compares the bank's statements with the
+  decisions (`StatementBreaks`).
+- `rails.Simulator`: what the admin listener drives in place of the outside
+  world: a network settling or bouncing a transfer, and the bank's statement.
 
 ## Background jobs
 
@@ -126,9 +131,13 @@ just the select.
 
 Each job takes its "now" from the database (see Decisions).
 
-- `outcomes`: two-phase rail outcomes (rail decides, ledger applies, ack)
+- `rail-outbox`: sends queued rail commands (initiate, cancel, refund) every
+  5 seconds, with a lease and exponential backoff
+- `outcomes`: applies rail decisions to the ledger, then acks them
 - `expire-holds`: one transaction per internal hold
-- `reconcile`: compares rails with the ledger every 15 minutes, logs findings
+- `checkpoint`: folds transactions older than 15 minutes into the balance
+  checkpoints every 5 minutes
+- `reconcile`: three-way reconciliation every 15 minutes, logs findings
 
 ## Decisions
 
@@ -139,9 +148,19 @@ Each job takes its "now" from the database (see Decisions).
 
 - kind is product vocabulary (free text); lineage is ledger-owned
   (relation + parent_id); every child carries a relation (CHECK)
-- three lifecycle states: pending | posted | voided. A hold settled through
+- three lifecycle states: pending | posted | voided, derived, never stored.
+  A pending transaction is closed by a child row: `settles` or `voids`
+  (carrying the reason), with no entries, at most one per pending
+  transaction. `ledger.transactions_current` derives status, `posted_at` and
+  `status_reason`, and every read goes through it. A hold settled through
   capture children ends voided; `domain.Summarize` labels it
   `settled_via_children` or `partially_settled`
+- why closing rows and not an events table: the state change is itself a
+  ledger fact with an id, a time and a sequence, linked by the same
+  `parent_id` as captures and reversals, so one table and one lineage cover
+  both audit and linking (the TigerBeetle model: a pending transfer is
+  posted or voided by another transfer). A separate events table would be a
+  second history to keep in step with the first
 - business rules live in Go, not SQL. SQL keeps integrity: append-only
   triggers, and the live-balance query the cache is verified against
 - balances are a rebuildable cache, verified continuously
@@ -149,9 +168,21 @@ Each job takes its "now" from the database (see Decisions).
   block implementers
 - rail-backed holds are resolved by their rail only: never by the expirer,
   never by an HTTP capture; an HTTP void asks the rail to cancel
-- `rails.outcomes` records both the rail's decision and whether the ledger
-  applied it (`applied_at`). Deliberate: rails is the outbox, the ledger acks
-  through ports. Never join `ledger.*` and `rails.*` in SQL
+- the ledger tells rails through an outbox: a post, void or refund writes
+  its rail command to `ledger.outbox` in the same transaction as the money,
+  and the `rail-outbox` job sends it after commit. A commit can never leave
+  a rail uninformed, a rail can never act on money the ledger did not
+  commit, and every rail-backed write answers pending
+- rails decide on their own. What a rail was asked (`attempts`) and what it
+  decided (`decisions`) are insert-only facts; an attempt's state is derived
+  from its decision, and it has at most one fate (settle or cancel, a unique
+  index). Only `deliveries` (has the ledger applied it, lease, backoff)
+  changes, and only rails writes it; the ledger acks through ports. So the
+  ledger's outbox carries commands out, and rails' deliveries carry
+  decisions back. Never join `ledger.*` and `rails.*` in SQL
+- reconciliation is three-way: ledger against the rails' decisions, and the
+  decisions against the bank's statement (`rails.statement_lines`,
+  insert-only as received). It reports, it never changes either side
 - repos are concrete: tests run against real Postgres, so repo interfaces
   would have one implementation and no test boundary. The only application
   port is UnitOfWork, so use cases never see a database transaction
@@ -165,15 +196,11 @@ Each job takes its "now" from the database (see Decisions).
   squashed into one `001_schema` per module; the history is in `docs/stories`
 - tests run against their own database (`fintech_test`, `make test-db`) and
   packages run serially (`-p 1`) because they share it
-- connection pool: a rail-backed post holds two connections (ledger tx +
-  rails tx) until the outbox lands, and every replica opens its own pool, so
+- connection pool: a post holds one connection; the relay holds a second
+  while it calls a rail. Every replica opens its own pool, so
   replicas × DB_MAX_OPEN < max_connections − headroom (migrations, psql, admin)
-- the outbox is the planned fix for initiating a rail inside the ledger's
-  transaction: commit pending first, then initiate. It removes the second
-  connection and the orphan window
 - one clock: every stored or compared time comes from Postgres. Jobs read
-  `now()` once per run, default expiries and `settle_after` are computed in
-  SQL, and archtest forbids `time.Now` in any module. Two application hosts a
+  `now()` once per run, default expiries are computed in SQL, and archtest forbids `time.Now` in any module. Two application hosts a
   few minutes apart would otherwise each see the other's leases as expired.
   Latency is measured with `platform/obs.StartTimer`, never stored
 - a transaction balances twice over: the application validates it, and
@@ -182,18 +209,19 @@ Each job takes its "now" from the database (see Decisions).
   At most 100 entries, one per account: partial captures and reversals scale
   each leg against what that account has left, by largest remainder, so a
   leg is never given more than it holds
-- history is append-only in the database too: entries never change,
-  transactions are never deleted or truncated, and a transaction changes
-  once, pending to posted or to voided. The triggers do it, grants back them
-  up, and the server refuses to run as a Postgres superuser in prod, since a
-  superuser can switch both off
+- history is append-only in the database too: entries and transactions are
+  never updated, deleted or truncated, and a closing row must close a
+  pending transaction and move no money. The triggers do it, grants back
+  them up (UPDATE stays granted only because `SELECT ... FOR UPDATE` needs
+  it), and the server refuses to run as a Postgres superuser in prod, since
+  a superuser can switch both off
 - idempotency keys have a scope: callers' keys are `api`, the ledger's own
   (`settle:`, `expire:`, `cancel:`, `refund-*`) are `system`, so a caller
   cannot claim a key the ledger will need. Callers' keys expire after
   `IDEMPOTENCY_KEY_TTL` (default 30 days); system keys are kept
-- a write that commits and then fails at the rail (a refund or a card void)
-  answers 202 with the committed transaction and `rail_error`; the rail is
-  retried on replay, and reconciliation reports what never lands
+- a rail that cannot be reached never fails a write: the command waits in
+  the outbox and is retried with backoff; reconciliation reports a command
+  stuck after ten failures
 - two dates per transaction: `created_at` / `posted_at` are the ledger's
   (immutable, drive ordering and audit); `effective_at` is the caller's
   business date, never in the future, at most `LEDGER_MAX_BACKDATE` (default
@@ -207,6 +235,14 @@ Each job takes its "now" from the database (see Decisions).
   id as the idempotency key, retrying until it lands; reconciliation catches
   what never does. No `PostInTx`: a transaction cannot cross a module
   boundary, and could not cross the network when the ledger runs as a service
+- drift is found from checkpoints, not a full scan: every account's sums
+  as of a transaction `seq` watermark, plus `ledger.balance_delta`, which
+  reads only the transactions after it and those their closes touch.
+  Accounts that differ are rechecked against every entry before anything is
+  reported, so a stale checkpoint costs a recheck, never a false finding.
+  The watermark lags the clock by 15 minutes because `seq` is insert order,
+  not commit order; that assumes no ledger transaction runs longer. The
+  trial balance sums the balance cache, one row per account
 - observability is OpenTelemetry over OTLP, off when no endpoint is set:
   a span per request (named by route), use case, query, rail call and worker
   outcome; ledger metrics (transactions, outcomes, rail latency, worker
@@ -233,9 +269,10 @@ Deliberately not done yet. Each line: what, why it waits, where it lands.
 - chargebacks (rail-initiated reversals): need the disputes lifecycle; Build 2
 - incremental authorization (raise a hold before capture): additive, no consumer yet; Build 3
 - merchant-chosen capture amount on card holds: card settles the full authorization today; Build 3
-- outbox (call rails after the ledger commits): bigger change, reconciliation covers the gap; capstone, reusing dukan's `pkg/outbox`
 - a fresh schema per test (dukan's `testdb.Fresh`) or testcontainers: would remove `drain()` and `-p 1`; capstone
-- reconciliation watermark (only attempts changed since the last clean run): a full scan is fine at this size; capstone
+- reconciliation watermark for rail attempts (only those changed since the last clean run): balances already use checkpoints; attempts are still paged in full, fine at this size; capstone
+- real statement formats (camt.053, MT940) and statement periods: the simulator copies decisions; with a real bank
+- the outbox relay and the outcome worker publishing to Kafka instead of polling: the tables stay as the outbox either way; Build 4
 - statements as an async read model (CQRS): only if read load demands it; capstone
 - a real status for holds settled through captures: the settlement label covers it; capstone
 - `platform/` as its own repository: dukan depends on it too; when a third consumer appears
