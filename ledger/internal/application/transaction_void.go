@@ -45,7 +45,7 @@ func (s *Service) Void(ctx context.Context, cmd VoidCommand) (*domain.Transactio
 // decides.
 func (s *Service) voidLocked(ctx context.Context, r persistence.Stores, cmd VoidCommand) (*domain.Transaction, bool, error) {
 	hash := domain.HashOf("void", cmd.HoldID.String(), cmd.Reason)
-	return s.claimed(ctx, r, domain.ScopeFor(cmd.System), cmd.IdempotencyKey, hash, func() (*domain.Transaction, error) {
+	return s.claimed(ctx, r, domain.SpaceFor(cmd.System, cmd.Caller), cmd.IdempotencyKey, hash, func() (*domain.Transaction, error) {
 		h, err := s.void(ctx, r, cmd)
 		if err != nil {
 			return nil, err

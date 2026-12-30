@@ -22,9 +22,9 @@ func NewIdempotencyRepo(db database.DBTX) *IdempotencyRepo {
 
 func (r *IdempotencyRepo) WithTx(tx *sql.Tx) *IdempotencyRepo { return &IdempotencyRepo{db: tx} }
 
-func (r *IdempotencyRepo) Insert(ctx context.Context, scope domain.KeyScope, key, hash string, resourceType domain.ResourceType) (*domain.IdempotencyKey, error) {
+func (r *IdempotencyRepo) Insert(ctx context.Context, space domain.KeySpace, key, hash string, resourceType domain.ResourceType) (*domain.IdempotencyKey, error) {
 	k := domain.IdempotencyKey{
-		Scope:        scope,
+		Scope:        space.Scope,
 		Key:          key,
 		RequestHash:  hash,
 		ResourceType: resourceType,
@@ -34,12 +34,12 @@ func (r *IdempotencyRepo) Insert(ctx context.Context, scope domain.KeyScope, key
 	// replay will not be able to proceed
 	err := r.db.QueryRowContext(ctx,
 		`
-		INSERT INTO ledger.idempotency_keys (scope, key, request_hash, resource_type)
-		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (scope, key) DO NOTHING
+		INSERT INTO ledger.idempotency_keys (scope, caller, key, request_hash, resource_type)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (scope, caller, key) DO NOTHING
 		RETURNING created_at
 		`,
-		scope, key, hash, resourceType,
+		space.Scope, space.Caller, key, hash, resourceType,
 	).Scan(&k.CreatedAt)
 
 	// on conflict will returning will not return created_at and
@@ -55,14 +55,14 @@ func (r *IdempotencyRepo) Insert(ctx context.Context, scope domain.KeyScope, key
 	return &k, nil
 }
 
-func (r *IdempotencyRepo) Get(ctx context.Context, scope domain.KeyScope, key string) (*domain.IdempotencyKey, error) {
-	k := domain.IdempotencyKey{Scope: scope}
+func (r *IdempotencyRepo) Get(ctx context.Context, space domain.KeySpace, key string) (*domain.IdempotencyKey, error) {
+	k := domain.IdempotencyKey{Scope: space.Scope}
 
 	err := r.db.QueryRowContext(ctx,
 		`SELECT key, request_hash, resource_type, resource_id, created_at FROM ledger.idempotency_keys
-		WHERE scope = $1 AND key = $2
+		WHERE scope = $1 AND caller = $2 AND key = $3
 		`,
-		scope, key,
+		space.Scope, space.Caller, key,
 	).Scan(&k.Key, &k.RequestHash, &k.ResourceType, &k.ResourceID, &k.CreatedAt)
 
 	if errors.Is(err, sql.ErrNoRows) {
@@ -75,9 +75,10 @@ func (r *IdempotencyRepo) Get(ctx context.Context, scope domain.KeyScope, key st
 	return &k, nil
 }
 
-func (r *IdempotencyRepo) SetResource(ctx context.Context, scope domain.KeyScope, key string, resourceID uuid.UUID) error {
+func (r *IdempotencyRepo) SetResource(ctx context.Context, space domain.KeySpace, key string, resourceID uuid.UUID) error {
 	res, err := r.db.ExecContext(ctx,
-		`UPDATE ledger.idempotency_keys SET resource_id = $3 WHERE scope = $1 AND key = $2`, scope, key, resourceID)
+		`UPDATE ledger.idempotency_keys SET resource_id = $4 WHERE scope = $1 AND caller = $2 AND key = $3`,
+		space.Scope, space.Caller, key, resourceID)
 	if err != nil {
 		return errdefs.Internalf(err, "set idempotency resource")
 	}
@@ -93,8 +94,8 @@ func (r *IdempotencyRepo) SetResource(ctx context.Context, scope domain.KeyScope
 func (r *IdempotencyRepo) DeleteExpired(ctx context.Context, ttl time.Duration, limit int) (int64, error) {
 	res, err := r.db.ExecContext(ctx, `
 		DELETE FROM ledger.idempotency_keys
-		WHERE (scope, key) IN (
-			SELECT scope, key FROM ledger.idempotency_keys
+		WHERE (scope, caller, key) IN (
+			SELECT scope, caller, key FROM ledger.idempotency_keys
 			WHERE scope = 'api' AND created_at < now() - $1::bigint * interval '1 microsecond'
 			LIMIT $2)`, ttl.Microseconds(), limit)
 	if err != nil {

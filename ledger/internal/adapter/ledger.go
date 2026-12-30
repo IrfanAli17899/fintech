@@ -88,7 +88,7 @@ func (l *Ledger) Post(ctx context.Context, cmd api.PostTransaction) (res api.Res
 	for i, e := range cmd.Entries {
 		entries[i] = domain.Entry{AccountID: e.AccountID, Amount: e.Amount, Direction: domain.EntryDirection(e.Direction)}
 	}
-	return result(l.svc.Post(ctx, domain.Transaction{
+	return result(l.svc.PostAs(ctx, api.CallerModule(ctx), domain.Transaction{
 		IdempotencyKey: cmd.IdempotencyKey,
 		Kind:           domain.TransactionKind(cmd.Kind),
 		Status:         domain.TransactionStatus(cmd.Status),

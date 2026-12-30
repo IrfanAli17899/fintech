@@ -22,7 +22,7 @@ type CaptureCommand struct {
 
 func (s *Service) Capture(ctx context.Context, cmd CaptureCommand) (*domain.Transaction, bool, error) {
 	hash := domain.HashOf("capture", cmd.HoldID.String(), strconv.FormatInt(cmd.Amount, 10), strconv.FormatBool(cmd.Final))
-	created, replayed, err := s.idempotent(ctx, domain.ScopeFor(cmd.System), cmd.IdempotencyKey, hash, func(r persistence.Stores) (*domain.Transaction, error) {
+	created, replayed, err := s.idempotent(ctx, domain.SpaceFor(cmd.System, cmd.Caller), cmd.IdempotencyKey, hash, func(r persistence.Stores) (*domain.Transaction, error) {
 		h, err := s.lockPending(ctx, r, cmd.HoldID)
 		if err != nil {
 			return nil, err

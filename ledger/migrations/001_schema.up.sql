@@ -188,12 +188,15 @@ CREATE TABLE ledger.balances (
 -- cancel:, ...): a caller can never claim a key the ledger will need
 CREATE TABLE ledger.idempotency_keys (
   scope         ledger.key_scope NOT NULL,
+  -- the module that used the key ('' for HTTP callers), so two callers'
+  -- keys never collide and none can take another's
+  caller        TEXT NOT NULL DEFAULT '',
   key           TEXT NOT NULL,
   request_hash  TEXT NOT NULL,
   resource_type ledger.resource_type NOT NULL,
   resource_id   UUID,                   -- null only inside the claiming transaction
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (scope, key)
+  PRIMARY KEY (scope, caller, key)
 );
 CREATE INDEX idempotency_keys_api_age_idx ON ledger.idempotency_keys(created_at) WHERE scope = 'api';
 

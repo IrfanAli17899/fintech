@@ -19,14 +19,14 @@ type replay struct {
 // request was already completed, and an error when the key was reused with a
 // different payload. Must be called on a tx-bound repo; the caller links the
 // key to its result with SetResource before commit.
-func claimKey(ctx context.Context, keys *persistence.IdempotencyRepo, scope domain.KeyScope, key, hash string, rt domain.ResourceType) (*replay, error) {
+func claimKey(ctx context.Context, keys *persistence.IdempotencyRepo, space domain.KeySpace, key, hash string, rt domain.ResourceType) (*replay, error) {
 	if key == "" {
 		return nil, domain.ErrIdempotencyKeyRequired()
 	}
 	if len(key) > domain.MaxIdempotencyKey {
 		return nil, domain.ErrIdempotencyKeyTooLong(len(key))
 	}
-	_, err := keys.Insert(ctx, scope, key, hash, rt)
+	_, err := keys.Insert(ctx, space, key, hash, rt)
 	if err == nil {
 		return nil, nil
 	}
@@ -34,7 +34,7 @@ func claimKey(ctx context.Context, keys *persistence.IdempotencyRepo, scope doma
 		return nil, err
 	}
 
-	existing, err := keys.Get(ctx, scope, key)
+	existing, err := keys.Get(ctx, space, key)
 	if err != nil {
 		return nil, err
 	}
@@ -48,14 +48,14 @@ func claimKey(ctx context.Context, keys *persistence.IdempotencyRepo, scope doma
 }
 
 // idempotent runs fn in one transaction under an idempotency key; see claimed.
-func (s *Service) idempotent(ctx context.Context, scope domain.KeyScope, key, hash string, fn func(persistence.Stores) (*domain.Transaction, error)) (*domain.Transaction, bool, error) {
+func (s *Service) idempotent(ctx context.Context, space domain.KeySpace, key, hash string, fn func(persistence.Stores) (*domain.Transaction, error)) (*domain.Transaction, bool, error) {
 	var (
 		t        *domain.Transaction
 		replayed bool
 	)
 	err := s.uow.Do(ctx, func(r persistence.Stores) error {
 		var err error
-		t, replayed, err = s.claimed(ctx, r, scope, key, hash, func() (*domain.Transaction, error) { return fn(r) })
+		t, replayed, err = s.claimed(ctx, r, space, key, hash, func() (*domain.Transaction, error) { return fn(r) })
 		return err
 	})
 	if err != nil {
@@ -67,8 +67,8 @@ func (s *Service) idempotent(ctx context.Context, scope domain.KeyScope, key, ha
 // claimed is the idempotency protocol inside the caller's transaction: a key
 // already used for the same request replays the transaction it produced; a
 // new key runs fn and is linked to the transaction fn returns, before commit.
-func (s *Service) claimed(ctx context.Context, r persistence.Stores, scope domain.KeyScope, key, hash string, fn func() (*domain.Transaction, error)) (*domain.Transaction, bool, error) {
-	rp, err := claimKey(ctx, r.Keys, scope, key, hash, domain.ResourceTransaction)
+func (s *Service) claimed(ctx context.Context, r persistence.Stores, space domain.KeySpace, key, hash string, fn func() (*domain.Transaction, error)) (*domain.Transaction, bool, error) {
+	rp, err := claimKey(ctx, r.Keys, space, key, hash, domain.ResourceTransaction)
 	if err != nil {
 		return nil, false, err
 	}
@@ -80,5 +80,5 @@ func (s *Service) claimed(ctx context.Context, r persistence.Stores, scope domai
 	if err != nil {
 		return nil, false, err
 	}
-	return t, false, r.Keys.SetResource(ctx, scope, key, t.ID)
+	return t, false, r.Keys.SetResource(ctx, space, key, t.ID)
 }

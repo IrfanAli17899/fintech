@@ -20,12 +20,21 @@ const (
 	ScopeSystem KeyScope = "system"
 )
 
-// ScopeFor is ScopeSystem for work the ledger starts itself.
-func ScopeFor(system bool) KeyScope {
+// KeySpace is where an idempotency key lives: the ledger's own work, or one
+// caller's. The same key from two callers is two keys, so no caller can take
+// a key another will use.
+type KeySpace struct {
+	Scope  KeyScope
+	Caller string // the calling module; "" for HTTP callers and the ledger itself
+}
+
+// SpaceFor is the ledger's own space for work it starts itself, else the
+// caller's.
+func SpaceFor(system bool, caller string) KeySpace {
 	if system {
-		return ScopeSystem
+		return KeySpace{Scope: ScopeSystem}
 	}
-	return ScopeAPI
+	return KeySpace{Scope: ScopeAPI, Caller: caller}
 }
 
 type IdempotencyKey struct {

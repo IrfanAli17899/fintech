@@ -1283,6 +1283,41 @@ func TestBackstop_ChildIsManagedLikeItsParent(t *testing.T) {
 	}
 }
 
+func TestKeys_EachCallerHasItsOwn(t *testing.T) {
+	f := setup(t)
+	l := adapter.NewLedger(f.svc)
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	post := func(ctx context.Context, key string, amt int64) (api.Result, error) {
+		return l.Post(ctx, api.PostTransaction{IdempotencyKey: key, Kind: "topup", Entries: []api.EntryInput{
+			{AccountID: cash, Amount: amt, Direction: string(domain.EntryDirectionDebit)},
+			{AccountID: ali, Amount: amt, Direction: string(domain.EntryDirectionCredit)},
+		}})
+	}
+	key := uuid.NewString()
+	// an HTTP caller takes the key first, for a different request
+	squat, err := post(f.ctx, key, 1)
+	must(t, err)
+
+	pay := api.AsModule(f.ctx, "payments")
+	mine, err := post(pay, key, 100)
+	must(t, err)
+	if mine.Replayed || mine.Transaction.ID == squat.Transaction.ID {
+		t.Fatalf("the module's key was taken by another caller: %+v", mine)
+	}
+	again, err := post(pay, key, 100)
+	must(t, err)
+	if !again.Replayed || again.Transaction.ID != mine.Transaction.ID {
+		t.Fatalf("the module's own retry did not replay: %+v", again)
+	}
+	other, err := post(api.AsModule(f.ctx, "wallet"), key, 100)
+	must(t, err)
+	if other.Replayed || other.Transaction.ID == mine.Transaction.ID {
+		t.Fatal("two modules share a key")
+	}
+	f.verifyClean(t)
+}
+
 // ---- rails ----
 
 func TestPost_UnknownRail(t *testing.T) {

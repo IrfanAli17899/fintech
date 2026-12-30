@@ -10,6 +10,11 @@ import (
 // Post records a balanced transaction atomically. The bool is true when the
 // idempotency key had already been used and the original transaction is returned.
 func (s *Service) Post(ctx context.Context, t domain.Transaction) (*domain.Transaction, bool, error) {
+	return s.PostAs(ctx, "", t)
+}
+
+// PostAs is Post for a calling module, whose idempotency keys are its own.
+func (s *Service) PostAs(ctx context.Context, caller string, t domain.Transaction) (*domain.Transaction, bool, error) {
 	if t.Status == "" {
 		t.Status = domain.TransactionStatusPosted
 	}
@@ -17,7 +22,7 @@ func (s *Service) Post(ctx context.Context, t domain.Transaction) (*domain.Trans
 		return nil, false, err
 	}
 
-	created, replayed, err := s.idempotent(ctx, domain.ScopeAPI, t.IdempotencyKey, t.Hash(), func(r persistence.Stores) (*domain.Transaction, error) {
+	created, replayed, err := s.idempotent(ctx, domain.SpaceFor(false, caller), t.IdempotencyKey, t.Hash(), func(r persistence.Stores) (*domain.Transaction, error) {
 		if t.EffectiveAt != nil {
 			now, err := r.Transactions.Now(ctx)
 			if err != nil {

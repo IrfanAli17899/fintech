@@ -28,7 +28,7 @@ type ReverseCommand struct {
 // rail decides.
 func (s *Service) Reverse(ctx context.Context, cmd ReverseCommand) (*domain.Transaction, bool, error) {
 	hash := domain.HashOf("reversal", cmd.OriginalID.String(), cmd.Kind, strconv.FormatInt(cmd.Amount, 10))
-	created, replayed, err := s.idempotent(ctx, domain.ScopeAPI, cmd.IdempotencyKey, hash, func(r persistence.Stores) (*domain.Transaction, error) {
+	created, replayed, err := s.idempotent(ctx, domain.SpaceFor(false, cmd.Caller), cmd.IdempotencyKey, hash, func(r persistence.Stores) (*domain.Transaction, error) {
 		original, err := r.Transactions.LockByID(ctx, cmd.OriginalID)
 		if err != nil {
 			return nil, err
@@ -119,7 +119,7 @@ type SettleCommand struct {
 // after a crash before its ack is a replay.
 func (s *Service) Settle(ctx context.Context, cmd SettleCommand) (*domain.Transaction, bool, error) {
 	hash := domain.HashOf("post-pending", cmd.ID.String())
-	posted, replayed, err := s.idempotent(ctx, domain.ScopeFor(cmd.System), cmd.IdempotencyKey, hash, func(r persistence.Stores) (*domain.Transaction, error) {
+	posted, replayed, err := s.idempotent(ctx, domain.SpaceFor(cmd.System, cmd.Caller), cmd.IdempotencyKey, hash, func(r persistence.Stores) (*domain.Transaction, error) {
 		h, err := s.lockPending(ctx, r, cmd.ID)
 		if err != nil {
 			return nil, err
