@@ -1,38 +1,50 @@
 -- Rails schema baseline (v0.1.0). The history that led here is in
 -- docs/stories; from this baseline on, migrations are append-only.
+--
+-- What the rail was asked and what it said are facts and never change
+-- (attempts, decisions). Only the delivery of a decision to the ledger is
+-- mutable work state (deliveries).
 
 CREATE SCHEMA IF NOT EXISTS rails;
 
-CREATE TYPE rails.attempt_state AS ENUM ('initiated', 'settled', 'bounced', 'cancelled');
-CREATE TYPE rails.outcome_kind AS ENUM ('settle', 'cancel', 'refund');
+CREATE TYPE rails.decision_kind AS ENUM ('settle', 'cancel', 'refund');
+CREATE TYPE rails.decision AS ENUM ('settled', 'bounced', 'cancelled');
 
--- one movement of money through an external rail
+-- one movement of money through an external rail, as the ledger asked for it
 CREATE TABLE rails.attempts (
-  ref            TEXT PRIMARY KEY,
-  rail           TEXT NOT NULL,
-  transaction_id UUID NOT NULL,                 -- correlation only; no FK into ledger
+  ref            TEXT PRIMARY KEY,               -- the rail's own reference
+  rail           TEXT NOT NULL,                  -- rails are plugins, so not an enum
+  transaction_id UUID NOT NULL UNIQUE,           -- correlation only; no FK into ledger
   amount         BIGINT NOT NULL CHECK (amount > 0),
   currency       CHAR(3) NOT NULL,
-  state          rails.attempt_state NOT NULL DEFAULT 'initiated',
-  settle_after   TIMESTAMPTZ NOT NULL,
-  reason         TEXT,
-  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE INDEX attempts_due_idx ON rails.attempts(settle_after) WHERE state = 'initiated';
-CREATE INDEX attempts_transaction_idx ON rails.attempts(transaction_id);
 
--- Every decision a rail makes about an attempt, and whether the ledger applied
--- it: rails is the ledger's outbox for rail outcomes. The rail writes state;
--- the ledger acks with applied_at. Workers lease rows via claimed_until and
--- back off failed decisions via next_attempt_at.
-CREATE TABLE rails.outcomes (
-  ref             TEXT NOT NULL REFERENCES rails.attempts(ref),
-  kind            rails.outcome_kind NOT NULL,
-  key             TEXT NOT NULL DEFAULT '',          -- idempotency key for refunds; '' for settle/cancel
-  amount          BIGINT NOT NULL CHECK (amount > 0),
-  state           rails.attempt_state NOT NULL DEFAULT 'initiated',
-  reason          TEXT,
+-- what the rail decided about an attempt: its fate (settle or cancel, at most
+-- one) or a refund (one per key). The attempt's state is derived from these.
+CREATE TABLE rails.decisions (
+  ref        TEXT NOT NULL REFERENCES rails.attempts(ref),
+  kind       rails.decision_kind NOT NULL,
+  key        TEXT NOT NULL DEFAULT '',          -- the refund's key; '' for settle and cancel
+  amount     BIGINT NOT NULL CHECK (amount > 0),
+  decision   rails.decision NOT NULL,
+  reason     TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (ref, kind, key),
+  CONSTRAINT decisions_key_matches_kind CHECK ((kind = 'refund') = (key <> '')),
+  -- a cancel is always "cancelled"; settles and refunds settle or bounce
+  CONSTRAINT decisions_decision_matches_kind CHECK ((kind = 'cancel') = (decision = 'cancelled'))
+);
+-- an attempt settles, bounces or is cancelled once: never two fates
+CREATE UNIQUE INDEX decisions_one_fate_idx ON rails.decisions(ref) WHERE kind IN ('settle', 'cancel');
+
+-- handing a decision to the ledger: leased by the outcome worker, backed off
+-- on failure, acked with applied_at. A decision with no delivery row needs no
+-- ledger action.
+CREATE TABLE rails.deliveries (
+  ref             TEXT NOT NULL,
+  kind            rails.decision_kind NOT NULL,
+  key             TEXT NOT NULL,
   applied_at      TIMESTAMPTZ,
   claimed_until   TIMESTAMPTZ,
   attempt_count   INT NOT NULL DEFAULT 0,
@@ -41,15 +53,32 @@ CREATE TABLE rails.outcomes (
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (ref, kind, key),
-  -- refunds are keyed, settle and cancel are not
-  CONSTRAINT outcomes_key_matches_kind CHECK ((kind = 'refund') = (key <> '')),
-  -- the ledger can only apply a decision
-  CONSTRAINT outcomes_applied_once_decided CHECK (state <> 'initiated' OR applied_at IS NULL)
+  FOREIGN KEY (ref, kind, key) REFERENCES rails.decisions(ref, kind, key)
 );
-CREATE INDEX outcomes_unapplied_idx ON rails.outcomes(updated_at)
-  WHERE state <> 'initiated' AND applied_at IS NULL;
-CREATE INDEX outcomes_settle_due_idx ON rails.outcomes(ref)
-  WHERE kind = 'settle' AND state = 'initiated';
--- what ClaimDue scans: work not yet applied, by retry time
-CREATE INDEX outcomes_claim_idx ON rails.outcomes(next_attempt_at, updated_at)
+-- what ClaimDue scans: undelivered work, by retry time
+CREATE INDEX deliveries_due_idx ON rails.deliveries(next_attempt_at NULLS FIRST, created_at)
   WHERE applied_at IS NULL;
+
+CREATE FUNCTION rails.reject_mutation() RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'rail facts are append-only: % on % not allowed', TG_OP, TG_TABLE_NAME
+    USING ERRCODE = 'restrict_violation';
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER attempts_immutable BEFORE UPDATE OR DELETE ON rails.attempts
+  FOR EACH ROW EXECUTE FUNCTION rails.reject_mutation();
+CREATE TRIGGER decisions_immutable BEFORE UPDATE OR DELETE ON rails.decisions
+  FOR EACH ROW EXECUTE FUNCTION rails.reject_mutation();
+CREATE TRIGGER attempts_no_truncate BEFORE TRUNCATE ON rails.attempts
+  FOR EACH STATEMENT EXECUTE FUNCTION rails.reject_mutation();
+CREATE TRIGGER decisions_no_truncate BEFORE TRUNCATE ON rails.decisions
+  FOR EACH STATEMENT EXECUTE FUNCTION rails.reject_mutation();
+
+-- UPDATE stays granted on attempts: locking a row (SELECT ... FOR UPDATE)
+-- needs it, and the trigger refuses every update anyway
+DO $$
+BEGIN
+  EXECUTE format('REVOKE DELETE, TRUNCATE ON rails.attempts FROM %I', current_user);
+  EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON rails.decisions FROM %I', current_user);
+END $$;

@@ -2,12 +2,10 @@ package application
 
 import (
 	"context"
-	"errors"
 
 	"github.com/google/uuid"
 	"github.com/irfanali17899/fintech/ledger/internal/domain"
 	"github.com/irfanali17899/fintech/ledger/internal/persistence"
-	"github.com/irfanali17899/fintech/ledger/ports"
 )
 
 type VoidCommand struct {
@@ -20,10 +18,10 @@ type VoidCommand struct {
 // Void releases whatever a hold still reserves and marks it voided. Captures
 // already posted against it are untouched.
 //
-// A rail-backed hold is not voided here: the key is committed, then the rail
-// is asked to cancel, and the outcome worker voids once it confirms. The hold
-// comes back still pending. A replay of a still-pending rail void asks the rail
-// again.
+// A rail-backed hold is not voided here: a cancel is queued for the rail in
+// the same transaction, and the outcome worker voids the hold once the rail
+// confirms. The hold comes back still pending; if the rail has already
+// settled it, it settles.
 func (s *Service) Void(ctx context.Context, cmd VoidCommand) (*domain.Transaction, bool, error) {
 	var (
 		voided   *domain.Transaction
@@ -36,11 +34,6 @@ func (s *Service) Void(ctx context.Context, cmd VoidCommand) (*domain.Transactio
 	})
 	if err != nil {
 		return nil, false, err
-	}
-	if !cmd.System && voided.RailBacked() && voided.Status == domain.TransactionStatusPending {
-		if err := s.cancelAtRail(ctx, voided); err != nil {
-			return voided, replayed, err
-		}
 	}
 	return voided, replayed, nil
 }
@@ -84,7 +77,9 @@ func (s *Service) void(ctx context.Context, r persistence.Stores, cmd VoidComman
 		if rail, ok := s.rails.Get(h.Rail); !ok || !rail.Properties().CanCancel {
 			return nil, domain.ErrRailCannotCancel(h.ID, h.Rail)
 		}
-		return h, nil
+		return h, r.Outbox.Enqueue(ctx, domain.OutboxMessage{
+			Command: domain.CommandCancel, Rail: h.Rail, TransactionID: h.ID, Amount: h.Total(),
+		})
 	}
 
 	var reason *string
@@ -97,27 +92,6 @@ func (s *Service) void(ctx context.Context, r persistence.Stores, cmd VoidComman
 	h.Status = domain.TransactionStatusVoided
 	h.StatusReason = reason
 	return h, nil
-}
-
-// cancelAtRail asks the rail to withdraw a pending transfer, outside any lock.
-// Cancel is idempotent at the rail, so a replayed void can safely ask again.
-func (s *Service) cancelAtRail(ctx context.Context, h *domain.Transaction) error {
-	rail, ok := s.rails.Get(h.Rail)
-	if !ok {
-		return domain.ErrUnknownRail(h.Rail)
-	}
-	switch err := s.telemetry.railCall(ctx, h.Rail, "cancel", func(ctx context.Context) error {
-		callCtx, cancel := context.WithTimeout(ctx, railCallBudget)
-		defer cancel()
-		return rail.Cancel(callCtx, h.RailRef)
-	}); {
-	case err == nil:
-		return nil
-	case errors.Is(err, ports.ErrRailAlreadyDecided):
-		return domain.ErrHoldAlreadySettling(h.ID, h.Rail)
-	default:
-		return domain.ErrRailFailed(h.Rail, "cancel", err)
-	}
 }
 
 // Bounce voids a deferred transaction whose rail rejected it before settlement.

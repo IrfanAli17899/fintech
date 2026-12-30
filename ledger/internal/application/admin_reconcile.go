@@ -31,7 +31,7 @@ func (s *Service) Reconcile(ctx context.Context, at time.Time) (*domain.Reconcil
 	defer span.End()
 	rep := &domain.ReconciliationReport{At: at}
 	cutoff := at.Add(-reconcileGrace)
-	refundsAtRail := map[string]bool{} // ref + "/" + key
+	refundsAtRail := map[string]bool{} // refund keys the rails know: refund child ids
 
 	for after := ""; ; {
 		page, err := s.rails.Attempts(ctx, after, reconcilePage)
@@ -55,15 +55,24 @@ func (s *Service) Reconcile(ctx context.Context, at time.Time) (*domain.Reconcil
 		after = page[len(page)-1].Ref
 	}
 
+	stuck, err := s.stores.Outbox.Stuck(ctx, stuckAfter)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range stuck {
+		rep.Add(domain.Finding{Kind: domain.FindingStuck, Rail: m.Rail, TransactionID: m.TransactionID,
+			Detail: fmt.Sprintf("%s for the rail failed %d times: %s", m.Command, m.AttemptCount, deref(m.LastError))})
+	}
+
 	pending, err := s.stores.Transactions.PendingRailRefunds(ctx, cutoff)
 	if err != nil {
 		return nil, err
 	}
 	for _, c := range pending {
-		if !refundsAtRail[c.RailRef+"/"+c.ID.String()] {
+		if !refundsAtRail[c.ID.String()] {
 			rep.Add(domain.Finding{
 				Kind: domain.FindingDivergence, Reason: domain.ReasonRefundNeverSent,
-				Rail: c.Rail, Ref: c.RailRef, TransactionID: c.ID,
+				Rail: c.Rail, TransactionID: c.ID,
 				Detail: "pending refund child has no refund at the rail; the reservation is held until it is retried",
 			})
 		}
@@ -135,24 +144,28 @@ func checkAttempt(rep *domain.ReconciliationReport, a ports.AttemptRecord, state
 		diverge(domain.ReasonCurrencyMismatch, t.ID, fmt.Sprintf("rail holds %s, ledger accounts are %s", a.Currency, t.Currency))
 	}
 
+	decided := false // the attempt has a fate: settled, bounced or cancelled
+	for _, o := range a.Outcomes {
+		decided = decided || o.Kind != ports.OutcomeRefund
+	}
+	if !decided && t.Status == domain.TransactionStatusVoided && t.Captured == 0 {
+		diverge(domain.ReasonVoidedButLive, t.ID, "ledger voided the hold but the rail can still settle it")
+	}
+
 	for _, o := range a.Outcomes {
 		if o.Kind == ports.OutcomeRefund {
-			refundsAtRail[a.Ref+"/"+o.Key] = true
+			refundsAtRail[o.Key] = true
 		}
 		if o.AttemptCount >= stuckAfter {
 			add(domain.FindingStuck, "", a.TransactionID, fmt.Sprintf("%s outcome failed %d times: %s", o.Kind, o.AttemptCount, o.LastError))
 		}
-		if o.Decision != ports.DecisionUndecided && !o.Applied && o.UpdatedAt.Before(cutoff) {
+		if !o.Applied && o.UpdatedAt.Before(cutoff) {
 			add(domain.FindingUnapplied, "", a.TransactionID, fmt.Sprintf("%s decided %s at %s, never applied", o.Kind, o.Decision, o.UpdatedAt.Format(time.RFC3339)))
 		}
 
 		switch o.Kind {
 		case ports.OutcomeSettle:
 			switch o.Decision {
-			case ports.DecisionUndecided:
-				if t.Status == domain.TransactionStatusVoided && t.Captured == 0 {
-					diverge(domain.ReasonVoidedButLive, t.ID, "ledger voided the hold but the rail can still settle it")
-				}
 			case ports.DecisionSettled:
 				switch {
 				case t.Status != domain.TransactionStatusPending && t.Captured == 0:
@@ -201,4 +214,11 @@ func checkAttempt(rep *domain.ReconciliationReport, a ports.AttemptRecord, state
 			}
 		}
 	}
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }

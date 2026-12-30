@@ -115,7 +115,7 @@ func TestErrors_MapToStatusAndCode(t *testing.T) {
 	}{
 		{errdefs.Validationf(codes.IdempotencyKeyRequired, "idempotency key is required"), http.StatusBadRequest, codes.IdempotencyKeyRequired},
 		{errdefs.Validationf(codes.InsufficientFunds, "not enough"), http.StatusBadRequest, codes.InsufficientFunds},
-		{errdefs.Conflictf(codes.HoldAlreadySettling, "settled"), http.StatusConflict, codes.HoldAlreadySettling},
+		{errdefs.Conflictf(codes.TransactionNotPending, "not pending"), http.StatusConflict, codes.TransactionNotPending},
 		{errdefs.NotFoundf(codes.TransactionNotFound, "no such transaction"), http.StatusNotFound, codes.TransactionNotFound},
 	}
 	for _, c := range cases {
@@ -199,26 +199,5 @@ func TestHistory_QueryReachesTheLedger(t *testing.T) {
 	code, body := do(t, mux, "GET", "/accounts/"+acc+"/transactions?from=yesterday", "")
 	if code != http.StatusBadRequest || body["code"] != "INVALID_QUERY_PARAM" {
 		t.Fatalf("bad date: %d %v", code, body)
-	}
-}
-
-func TestRailFailureAfterCommitIs202WithTheTransaction(t *testing.T) {
-	id := uuid.New()
-	committed := api.Result{Transaction: api.Transaction{ID: id, Status: "pending"}}
-	railDown := errdefs.Internalf(nil, "rail card failed to reverse")
-	railDown.Code = codes.RailFailed
-
-	for _, path := range []string{"/transactions/" + id.String() + "/reverse", "/transactions/" + id.String() + "/void"} {
-		code, body := do(t, serve(&fakeLedger{result: committed, err: railDown}, &fakeAdmin{}), "POST", path, `{"idempotency_key":"k"}`)
-		railErr, _ := body["rail_error"].(map[string]any)
-		if code != http.StatusAccepted || body["id"] != id.String() || railErr["code"] != codes.RailFailed {
-			t.Fatalf("%s: %d %v", path, code, body)
-		}
-	}
-
-	settling := errdefs.Conflictf(codes.HoldAlreadySettling, "already settling")
-	code, body := do(t, serve(&fakeLedger{result: committed, err: settling}, &fakeAdmin{}), "POST", "/transactions/"+id.String()+"/void", `{"idempotency_key":"k"}`)
-	if code != http.StatusConflict || body["code"] != codes.HoldAlreadySettling {
-		t.Fatalf("losing to settlement must stay 409: %d %v", code, body)
 	}
 }

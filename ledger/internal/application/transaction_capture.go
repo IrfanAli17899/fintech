@@ -53,7 +53,6 @@ func (s *Service) Capture(ctx context.Context, cmd CaptureCommand) (*domain.Tran
 			IdempotencyKey: cmd.IdempotencyKey,
 			ParentID:       &h.ID,
 			Rail:           h.Rail,
-			RailRef:        h.RailRef,
 			Entries:        h.Scaled(amount, capturedBy),
 		}
 		if err := child.Validate(); err != nil {

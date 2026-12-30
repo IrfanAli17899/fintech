@@ -23,10 +23,9 @@ type ReverseCommand struct {
 // cannot together exceed its total.
 //
 // Internal reversals post immediately. Rail-backed ones post as pending
-// (reserving the money), commit, and then ask the rail to refund; the outcome
-// worker captures or voids the pending child when the rail decides. A replay
-// of a still-pending refund asks the rail again, so a retry after a rail
-// timeout actually retries.
+// (reserving the money) and queue the refund for the rail in the same
+// transaction; the outcome worker posts or voids the pending child when the
+// rail decides.
 func (s *Service) Reverse(ctx context.Context, cmd ReverseCommand) (*domain.Transaction, bool, error) {
 	hash := domain.HashOf("reversal", cmd.OriginalID.String(), cmd.Kind, strconv.FormatInt(cmd.Amount, 10))
 	created, replayed, err := s.idempotent(ctx, domain.ScopeAPI, cmd.IdempotencyKey, hash, func(r persistence.Stores) (*domain.Transaction, error) {
@@ -73,13 +72,23 @@ func (s *Service) Reverse(ctx context.Context, cmd ReverseCommand) (*domain.Tran
 		if original.RailBacked() {
 			// reserve the money now; the worker posts it when the rail confirms
 			t.Status = domain.TransactionStatusPending
-			t.Rail, t.RailRef = original.Rail, original.RailRef
+			t.Rail = original.Rail
 		}
 		if err := t.Validate(); err != nil {
 			return nil, err
 		}
 
-		return s.post(ctx, r, t)
+		created, err := s.post(ctx, r, t)
+		if err != nil || !created.RailBacked() {
+			return created, err
+		}
+		// the child's id is the refund's key at the rail, so the outcome
+		// worker knows which child to settle or void
+		railID := original.RailTransactionID()
+		return created, r.Outbox.Enqueue(ctx, domain.OutboxMessage{
+			Command: domain.CommandRefund, Rail: created.Rail, TransactionID: created.ID,
+			OriginalID: &railID, Amount: created.Total(),
+		})
 	})
 	if err != nil {
 		return nil, false, err
@@ -88,31 +97,7 @@ func (s *Service) Reverse(ctx context.Context, cmd ReverseCommand) (*domain.Tran
 	if !replayed {
 		s.telemetry.posted(ctx, created)
 	}
-	if created.RailBacked() && created.Status == domain.TransactionStatusPending {
-		if err := s.refundAtRail(ctx, created); err != nil {
-			return created, replayed, err
-		}
-	}
 	return created, replayed, nil
-}
-
-// refundAtRail asks the rail to refund a pending refund child, outside any
-// lock. The child's id is the refund's idempotency key, so a repeat is a no-op
-// at the rail and the outcome worker knows which child to settle or void. If
-// the call fails the reservation stays until a retry or the reconciler.
-func (s *Service) refundAtRail(ctx context.Context, child *domain.Transaction) error {
-	rail, ok := s.rails.Get(child.Rail)
-	if !ok {
-		return domain.ErrUnknownRail(child.Rail)
-	}
-	if err := s.telemetry.railCall(ctx, child.Rail, "reverse", func(ctx context.Context) error {
-		callCtx, cancel := context.WithTimeout(ctx, railCallBudget)
-		defer cancel()
-		return rail.Reverse(callCtx, child.RailRef, child.ID.String(), child.Total())
-	}); err != nil {
-		return domain.ErrRailFailed(child.Rail, "reverse", err)
-	}
-	return nil
 }
 
 // postPending settles a pending refund child in place: its reservation is

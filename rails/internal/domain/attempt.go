@@ -15,8 +15,9 @@ const (
 	AttemptCancelled AttemptState = "cancelled"
 )
 
-// Attempt is one movement of money through an external rail, tracked from
-// initiation to its final state. TransactionID is a correlation id only.
+// Attempt is one movement of money through an external rail, as the ledger
+// asked for it. It never changes; State is derived from its decisions.
+// TransactionID is a correlation id only.
 type Attempt struct {
 	Ref           string
 	Rail          string
@@ -24,10 +25,5 @@ type Attempt struct {
 	Amount        int64
 	Currency      string
 	State         AttemptState
-	SettleAfter   time.Time
-	// SettleIn sets SettleAfter on create: the database's clock plus this.
-	SettleIn  time.Duration
-	Reason    *string
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	CreatedAt     time.Time
 }

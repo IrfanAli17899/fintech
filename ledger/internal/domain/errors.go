@@ -135,12 +135,6 @@ func ErrUnknownRail(name string) *errdefs.Error {
 	return errdefs.Validationf(codes.UnknownRail, "rail %q is not available", name)
 }
 
-func ErrRailFailed(name, op string, cause error) *errdefs.Error {
-	e := errdefs.Internalf(cause, "rail %s failed to %s", name, op)
-	e.Code = codes.RailFailed
-	return e
-}
-
 func ErrRailNotReversible(id uuid.UUID, rail string) *errdefs.Error {
 	return errdefs.Validationf(codes.RailNotReversible,
 		"transaction %s was sent via %s, which does not support reversal", id, rail)
@@ -174,11 +168,6 @@ func ErrEffectiveAtInFuture(t time.Time) *errdefs.Error {
 
 func ErrEffectiveAtTooOld(t time.Time, max time.Duration) *errdefs.Error {
 	return errdefs.Validationf(codes.EffectiveAtTooOld, "effective_at %s is further back than the %s backdating limit", t.Format(time.RFC3339), max)
-}
-
-func ErrHoldAlreadySettling(id uuid.UUID, rail string) *errdefs.Error {
-	return errdefs.Conflictf(codes.HoldAlreadySettling,
-		"transaction %s has already been settled or bounced by %s; it can no longer be cancelled", id, rail)
 }
 
 // Internal signal from the repo that the key already exists; the service

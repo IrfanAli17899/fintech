@@ -110,7 +110,6 @@ type Transaction struct {
 	Status       string
 	StatusReason string
 	Rail         string
-	RailRef      string
 	ExpiresAt    *time.Time
 	CreatedAt    time.Time
 	PostedAt     *time.Time

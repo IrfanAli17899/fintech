@@ -5,48 +5,39 @@ import (
 	"errors"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/irfanali17899/fintech/ledger/ports"
 )
 
-// fakeRail returns a canned Initiate result; Settle is a no-op and Reverse
-// returns revErr. With calls set, Cancel and Reverse are counted and the first
-// calls.fail of each time out.
+// fakeRail counts every call; with calls.fail set, the first calls.fail of
+// each kind fail as a timeout would.
 type fakeRail struct {
-	name   string
-	props  ports.RailProperties
-	res    ports.RailInitiateResult
-	err    error // returned by Initiate
-	revErr error // returned by Reverse
-	calls  *railCalls
+	name  string
+	props ports.RailProperties
+	calls *railCalls
 }
 
-type railCalls struct{ fail, cancel, reverse int }
+type railCalls struct{ fail, initiate, cancel, reverse int }
 
 var errRailTimeout = errors.New("rail timeout")
 
 func (f fakeRail) Name() string                     { return f.name }
 func (f fakeRail) Properties() ports.RailProperties { return f.props }
-func (f fakeRail) Initiate(context.Context, ports.RailInitiateRequest) (ports.RailInitiateResult, error) {
-	return f.res, f.err
-}
-func (fakeRail) Settle(context.Context, string) error { return nil }
-func (f fakeRail) Cancel(context.Context, string) error {
-	if f.calls != nil {
-		f.calls.cancel++
-		if f.calls.cancel <= f.calls.fail {
-			return errRailTimeout
-		}
+
+func (f fakeRail) count(n *int) error {
+	*n++
+	if *n <= f.calls.fail {
+		return errRailTimeout
 	}
 	return nil
 }
-func (f fakeRail) Reverse(context.Context, string, string, int64) error {
-	if f.calls != nil {
-		f.calls.reverse++
-		if f.calls.reverse <= f.calls.fail {
-			return errRailTimeout
-		}
-	}
-	return f.revErr
+
+func (f fakeRail) Initiate(context.Context, ports.RailInitiateRequest) error {
+	return f.count(&f.calls.initiate)
+}
+func (f fakeRail) Cancel(context.Context, uuid.UUID) error { return f.count(&f.calls.cancel) }
+func (f fakeRail) Reverse(context.Context, uuid.UUID, string, int64) error {
+	return f.count(&f.calls.reverse)
 }
 
 type fakeRegistry map[string]ports.Rail
@@ -65,5 +56,14 @@ func (fakeRegistry) Backlog(context.Context) (ports.Backlog, error) { return por
 var instantInternal = fakeRail{
 	name:  "internal",
 	props: ports.RailProperties{Instant: true, Reversible: true},
-	res:   ports.RailInitiateResult{Settlement: ports.SettlementImmediate},
+	calls: &railCalls{},
+}
+
+// deferredFake is a card-like rail that the tests' calls can watch.
+func deferredFake(calls *railCalls) fakeRegistry {
+	return fakeRegistry{"internal": instantInternal, "fake": fakeRail{
+		name:  "fake",
+		props: ports.RailProperties{SettlementDelay: 48 * time.Hour, Reversible: true, CanCancel: true},
+		calls: calls,
+	}}
 }

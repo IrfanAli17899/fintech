@@ -100,7 +100,6 @@ type transactionResponse struct {
 	Status       string            `json:"status"`
 	StatusReason string            `json:"status_reason,omitempty"`
 	Rail         string            `json:"rail"`
-	RailRef      string            `json:"rail_ref,omitempty"`
 	ExpiresAt    *time.Time        `json:"expires_at,omitempty"`
 	CreatedAt    time.Time         `json:"created_at"`
 	PostedAt     *time.Time        `json:"posted_at,omitempty"`
@@ -118,7 +117,7 @@ func toTransactionResponse(t api.Transaction) transactionResponse {
 	}
 	return transactionResponse{
 		ID: t.ID, Kind: t.Kind, Relation: t.Relation, ParentID: t.ParentID,
-		Status: t.Status, StatusReason: t.StatusReason, Rail: t.Rail, RailRef: t.RailRef,
+		Status: t.Status, StatusReason: t.StatusReason, Rail: t.Rail,
 		ExpiresAt: t.ExpiresAt, CreatedAt: t.CreatedAt, PostedAt: t.PostedAt, Entries: entries,
 		Description: t.Description, Metadata: t.Metadata, EffectiveAt: t.EffectiveAt,
 		Summary: summaryResponse{

@@ -56,7 +56,8 @@ func New(db *database.DB, rails ports.RailRegistry, opts ...Option) *Module {
 		admin:  transporthttp.NewAdminHandler(adapter.NewAdmin(svc)),
 		jobs: []*scheduler.Loop{
 			scheduler.New("expire-holds", time.Minute, svc.ExpirerJob(500)),
-			scheduler.New("outcomes", time.Minute, svc.OutcomesJob(20)),
+			scheduler.New("rail-outbox", 5*time.Second, svc.RelayJob(50)),
+			scheduler.New("outcomes", 10*time.Second, svc.OutcomesJob(20)),
 			scheduler.New("reconcile", 15*time.Minute, svc.ReconcileJob(50)),
 			scheduler.New("expire-keys", time.Hour, svc.KeysJob(1000)),
 		},

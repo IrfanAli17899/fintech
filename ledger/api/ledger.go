@@ -23,8 +23,8 @@ type Ledger interface {
 	// by kind and by when entries were written.
 	History(ctx context.Context, accountID uuid.UUID, q HistoryQuery) (HistoryPage, error)
 
-	// Post records a balanced transaction. With a deferred rail (card,
-	// swift) it comes back pending and the rail settles or bounces it later.
+	// Post records a balanced transaction. On any external rail it comes back
+	// pending; the rail is told after commit and settles or bounces it later.
 	Post(ctx context.Context, cmd PostTransaction) (Result, error)
 	// Reverse refunds all or part of a posted transaction. On a rail-backed
 	// transaction the refund comes back pending until the rail confirms it.
@@ -34,10 +34,10 @@ type Ledger interface {
 	// codes.CaptureExceedsHold: charge the difference as a new Post. A hold a
 	// rail owns returns codes.RailManagedHold: the rail settles it.
 	Capture(ctx context.Context, cmd Capture) (Result, error)
-	// Void releases a hold. On a rail-backed hold it asks the rail to cancel
-	// and the hold comes back still pending until the rail confirms; a rail
-	// that cannot cancel returns codes.RailCannotCancel, and one that has
-	// already settled returns codes.HoldAlreadySettling.
+	// Void releases a hold. On a rail-backed hold it queues a cancel and the
+	// hold comes back still pending until the rail decides: voided if the
+	// cancel won, settled if the rail had already settled it. A rail that
+	// cannot cancel returns codes.RailCannotCancel.
 	Void(ctx context.Context, cmd Void) (Result, error)
 
 	GetTransaction(ctx context.Context, id uuid.UUID) (Transaction, error)

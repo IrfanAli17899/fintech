@@ -23,12 +23,12 @@ func NewTransactionRepo(db database.DBTX) *TransactionRepo {
 
 func (r *TransactionRepo) WithTx(tx *sql.Tx) *TransactionRepo { return &TransactionRepo{db: tx} }
 
-const transactionColumns = `id, kind, relation, status, status_reason, parent_id, rail, rail_ref, expires_at, created_at, posted_at, description, metadata, effective_at`
+const transactionColumns = `id, kind, relation, status, status_reason, parent_id, rail, expires_at, created_at, posted_at, description, metadata, effective_at`
 
 func scanTransaction(row interface{ Scan(...any) error }, t *domain.Transaction) error {
 	var meta []byte
 	var effective time.Time
-	if err := row.Scan(&t.ID, &t.Kind, &t.Relation, &t.Status, &t.StatusReason, &t.ParentID, &t.Rail, &t.RailRef, &t.ExpiresAt, &t.CreatedAt, &t.PostedAt, &t.Description, &meta, &effective); err != nil {
+	if err := row.Scan(&t.ID, &t.Kind, &t.Relation, &t.Status, &t.StatusReason, &t.ParentID, &t.Rail, &t.ExpiresAt, &t.CreatedAt, &t.PostedAt, &t.Description, &meta, &effective); err != nil {
 		return err
 	}
 	t.EffectiveAt = &effective
@@ -59,13 +59,13 @@ func (r *TransactionRepo) Create(ctx context.Context, t domain.Transaction) (*do
 		return nil, errdefs.Internalf(err, "encode metadata")
 	}
 	err = r.db.QueryRowContext(ctx,
-		`INSERT INTO ledger.transactions (id, kind, relation, status, parent_id, rail, rail_ref, expires_at, posted_at, description, metadata, effective_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7,
-			COALESCE($8, CASE WHEN $9::bigint > 0 THEN now() + $9::bigint * interval '1 microsecond' END),
+		`INSERT INTO ledger.transactions (id, kind, relation, status, parent_id, rail, expires_at, posted_at, description, metadata, effective_at)
+		VALUES ($1, $2, $3, $4, $5, $6,
+			COALESCE($7, CASE WHEN $8::bigint > 0 THEN now() + $8::bigint * interval '1 microsecond' END),
 			CASE WHEN $4::ledger.transaction_status = 'posted' THEN now() END,
-			$10, $11, COALESCE($12, now()))
+			$9, $10, COALESCE($11, now()))
 		RETURNING created_at, posted_at, expires_at, effective_at`,
-		t.ID, t.Kind, t.Relation, t.Status, t.ParentID, t.Rail, t.RailRef, t.ExpiresAt, t.ExpiresAfter.Microseconds(),
+		t.ID, t.Kind, t.Relation, t.Status, t.ParentID, t.Rail, t.ExpiresAt, t.ExpiresAfter.Microseconds(),
 		t.Description, meta, t.EffectiveAt,
 	).Scan(&t.CreatedAt, &t.PostedAt, &t.ExpiresAt, &t.EffectiveAt)
 	if err != nil {
@@ -257,7 +257,7 @@ func (r *TransactionRepo) RecordExpiryFailure(ctx context.Context, id uuid.UUID,
 		ON CONFLICT (transaction_id) DO UPDATE SET
 			attempts   = hold_expiry_failures.attempts + 1,
 			last_error = EXCLUDED.last_error,
-			retry_at   = now() + LEAST(interval '1 minute' * power(2, hold_expiry_failures.attempts), interval '1 hour')
+			retry_at   = now() + LEAST(interval '1 minute' * power(2, LEAST(hold_expiry_failures.attempts, 6)), interval '1 hour')
 		RETURNING attempts`, id, cause).Scan(&attempts)
 	if err != nil {
 		return 0, errdefs.Internalf(err, "record expiry failure")

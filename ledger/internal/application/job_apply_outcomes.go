@@ -2,8 +2,6 @@ package application
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"github.com/irfanali17899/fintech/ledger/codes"
 	"log/slog"
 	"time"
@@ -25,27 +23,26 @@ const (
 // OutcomeStats reports one worker run. Claimed is how many rows were leased;
 // the rest count what happened to them.
 type OutcomeStats struct {
-	Claimed                                 int
-	Settled, Bounced, Cancelled, Superseded int
-	Refunded, Refused, Failed, Diverged     int
+	Claimed                             int
+	Settled, Bounced, Cancelled         int
+	Refunded, Refused, Failed, Diverged int
 }
 
 // Applied is how many claimed outcomes were acted on and acked.
 func (s OutcomeStats) Applied() int {
-	return s.Settled + s.Bounced + s.Cancelled + s.Superseded + s.Refunded + s.Refused + s.Diverged
+	return s.Settled + s.Bounced + s.Cancelled + s.Refunded + s.Refused + s.Diverged
 }
 
 // What happened to one outcome. Exactly one per outcome: a settle that finds
 // its transaction no longer pending is a divergence, not a settle as well.
 const (
-	resultSettled    = "settled"
-	resultBounced    = "bounced"
-	resultCancelled  = "cancelled"
-	resultSuperseded = "superseded"
-	resultRefunded   = "refunded"
-	resultRefused    = "refused"
-	resultDiverged   = "diverged"
-	resultFailed     = "failed"
+	resultSettled   = "settled"
+	resultBounced   = "bounced"
+	resultCancelled = "cancelled"
+	resultRefunded  = "refunded"
+	resultRefused   = "refused"
+	resultDiverged  = "diverged"
+	resultFailed    = "failed"
 )
 
 func (s *OutcomeStats) add(result string) {
@@ -56,8 +53,6 @@ func (s *OutcomeStats) add(result string) {
 		s.Bounced++
 	case resultCancelled:
 		s.Cancelled++
-	case resultSuperseded:
-		s.Superseded++
 	case resultRefunded:
 		s.Refunded++
 	case resultRefused:
@@ -69,9 +64,9 @@ func (s *OutcomeStats) add(result string) {
 	}
 }
 
-// ApplyOutcomes drives every rail outcome through two idempotent phases: the
-// rail decides (settle → outcome row), then the ledger applies the decision
-// and acks it. A crash between phases is finished by the next run. The lease
+// ApplyOutcomes applies the rails' decisions to the ledger and acks each one.
+// Applying is idempotent (every apply is keyed), so a crash between apply
+// and ack only means the next run applies again as a replay. The lease
 // covers the whole batch, so no other worker can claim a row while this run
 // may still reach it.
 func (s *Service) ApplyOutcomes(ctx context.Context, now time.Time, batchSize int) (OutcomeStats, error) {
@@ -94,7 +89,7 @@ func (s *Service) ApplyOutcomes(ctx context.Context, now time.Time, batchSize in
 	return st, nil
 }
 
-// handleOutcome takes one claimed outcome through both phases and acks it,
+// handleOutcome applies one claimed outcome and acks it,
 // or records a failure so it backs off. Only an error the caller must stop
 // for (the rails store itself failing) is returned.
 func (s *Service) handleOutcome(ctx context.Context, o ports.Outcome) (result string, err error) {
@@ -106,15 +101,6 @@ func (s *Service) handleOutcome(ctx context.Context, o ports.Outcome) (result st
 		span.End()
 	}()
 
-	if o.Decision == ports.DecisionUndecided {
-		d, reason, err := s.askRail(ctx, o)
-		if err != nil {
-			slog.WarnContext(ctx, "rail could not decide outcome", "rail", o.Rail, "ref", o.Ref, "kind", o.Kind, "error", err)
-			return resultFailed, s.rails.RecordFailure(ctx, o, err)
-		}
-		o.Decision, o.Reason = d, reason
-	}
-
 	// a row that keeps failing to apply backs off like one that fails to
 	// decide, instead of holding the rest of the batch until the lease ends
 	result, err = s.applyOutcome(ctx, o)
@@ -123,31 +109,6 @@ func (s *Service) handleOutcome(ctx context.Context, o ports.Outcome) (result st
 		return resultFailed, s.rails.RecordFailure(ctx, o, err)
 	}
 	return result, s.rails.MarkApplied(ctx, o)
-}
-
-// askRail is phase one: only settle outcomes arrive undecided; cancels and
-// refunds are decided synchronously by the call that creates them.
-func (s *Service) askRail(ctx context.Context, o ports.Outcome) (ports.Decision, string, error) {
-	if o.Kind != ports.OutcomeSettle {
-		return "", "", fmt.Errorf("undecided %s outcome; only settle outcomes are decided by the worker", o.Kind)
-	}
-	rail, ok := s.rails.Get(o.Rail)
-	if !ok {
-		return "", "", fmt.Errorf("unknown rail %q", o.Rail)
-	}
-	var bounce *ports.RailBounce
-	switch err := s.telemetry.railCall(ctx, o.Rail, "settle", func(ctx context.Context) error {
-		callCtx, cancel := context.WithTimeout(ctx, railCallBudget)
-		defer cancel()
-		return rail.Settle(callCtx, o.Ref)
-	}); {
-	case err == nil:
-		return ports.DecisionSettled, "", nil
-	case errors.As(err, &bounce):
-		return ports.DecisionBounced, bounce.Reason, nil
-	default:
-		return "", "", err
-	}
 }
 
 // applyOutcome is phase two: make the ledger agree with the rail's decision.
@@ -163,11 +124,8 @@ func (s *Service) applyOutcome(ctx context.Context, o ports.Outcome) (string, er
 	case o.Kind == ports.OutcomeSettle && o.Decision == ports.DecisionBounced:
 		_, _, err = s.Bounce(ctx, o.TransactionID, o.Reason)
 		result = resultBounced
-	case o.Kind == ports.OutcomeSettle && o.Decision == ports.DecisionCancelled:
-		// superseded by the cancel outcome, which does the void; ack only
-		return resultSuperseded, nil
 	case o.Kind == ports.OutcomeCancel && o.Decision == ports.DecisionCancelled:
-		_, _, err = s.systemVoid(ctx, o.TransactionID, "cancel:"+o.Ref, "cancelled at rail")
+		_, _, err = s.systemVoid(ctx, o.TransactionID, "cancel:"+o.TransactionID.String(), "cancelled at rail")
 		result = resultCancelled
 	case o.Kind == ports.OutcomeRefund:
 		// the refund's key is the pending refund child's id

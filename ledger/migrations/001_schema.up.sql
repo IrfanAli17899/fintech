@@ -11,6 +11,7 @@ CREATE TYPE ledger.transaction_relation AS ENUM ('captures', 'reverses');
 CREATE TYPE ledger.owner_type AS ENUM ('customer', 'merchant', 'system');
 CREATE TYPE ledger.key_scope AS ENUM ('api', 'system');
 CREATE TYPE ledger.resource_type AS ENUM ('transaction');
+CREATE TYPE ledger.rail_command AS ENUM ('initiate', 'cancel', 'refund');
 
 CREATE TABLE ledger.accounts (
   id          UUID PRIMARY KEY DEFAULT uuidv7(),
@@ -31,7 +32,6 @@ CREATE TABLE ledger.transactions (
   posted_at     TIMESTAMPTZ,
   expires_at    TIMESTAMPTZ,               -- pending only: when an internal hold lapses
   rail          TEXT NOT NULL DEFAULT 'internal' CHECK (rail <> ''), -- internal = never left the ledger
-  rail_ref      TEXT NOT NULL DEFAULT '',  -- the rail's reference for this transfer
   status_reason TEXT,                      -- why it is in its status: expired, bounced: ...
   relation      ledger.transaction_relation,
   description   TEXT NOT NULL DEFAULT '',   -- the caller's words, for display
@@ -84,6 +84,31 @@ CREATE TABLE ledger.idempotency_keys (
   PRIMARY KEY (scope, key)
 );
 CREATE INDEX idempotency_keys_api_age_idx ON ledger.idempotency_keys(created_at) WHERE scope = 'api';
+
+-- The outbox: what the ledger has to tell a rail, written in the same
+-- transaction as the money it is about, so a commit can never leave a rail
+-- uninformed. The relay job sends each row through the Rail port with a
+-- lease and backoff. Rows are work state, not ledger history.
+CREATE TABLE ledger.outbox (
+  id              UUID PRIMARY KEY DEFAULT uuidv7(),
+  command         ledger.rail_command NOT NULL,
+  rail            TEXT NOT NULL,
+  transaction_id  UUID NOT NULL REFERENCES ledger.transactions(id), -- initiate: the transfer; cancel: the hold; refund: the refund child
+  original_id     UUID REFERENCES ledger.transactions(id),           -- refund only: the transfer refunded
+  amount          BIGINT NOT NULL CHECK (amount > 0),
+  currency        CHAR(3),                                          -- initiate only
+  kind            TEXT,                                             -- initiate only
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sent_at         TIMESTAMPTZ,
+  claimed_until   TIMESTAMPTZ,
+  attempt_count   INT NOT NULL DEFAULT 0,
+  next_attempt_at TIMESTAMPTZ,
+  last_error      TEXT,
+  UNIQUE (command, transaction_id),
+  CONSTRAINT outbox_original_for_refunds CHECK ((command = 'refund') = (original_id IS NOT NULL)),
+  CONSTRAINT outbox_initiate_complete CHECK ((command = 'initiate') = (currency IS NOT NULL AND kind IS NOT NULL))
+);
+CREATE INDEX outbox_due_idx ON ledger.outbox(next_attempt_at NULLS FIRST, created_at) WHERE sent_at IS NULL;
 
 -- an internal hold whose expiry failed, so the expirer retries it later
 -- instead of stopping on it; transactions stay immutable
@@ -151,7 +176,6 @@ BEGIN
      OR NEW.parent_id IS DISTINCT FROM OLD.parent_id
      OR NEW.relation  IS DISTINCT FROM OLD.relation
      OR NEW.rail      IS DISTINCT FROM OLD.rail
-     OR NEW.rail_ref  IS DISTINCT FROM OLD.rail_ref
      OR NEW.description IS DISTINCT FROM OLD.description
      OR NEW.metadata  IS DISTINCT FROM OLD.metadata
      OR NEW.effective_at <> OLD.effective_at

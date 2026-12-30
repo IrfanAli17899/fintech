@@ -6,16 +6,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/irfanali17899/fintech/ledger/internal/domain"
 	"github.com/irfanali17899/fintech/ledger/internal/persistence"
-	"github.com/irfanali17899/fintech/ledger/ports"
 )
 
 // post runs a validated transaction through account resolution, the overdraft
-// check, the rail, and persistence. The caller owns the tx, the idempotency
-// claim, and any follow-up such as status flips or key linking.
-//
-// A rail-backed post holds this tx's connection and Initiate opens a second
-// one for the rails tx, so the pool must exceed the number of concurrent
-// rail-backed posts. The outbox (capstone) removes the second connection.
+// check and persistence, and queues the rail's initiate in the same
+// transaction. The caller owns the tx, the idempotency claim, and any
+// follow-up such as status flips or key linking.
 func (s *Service) post(ctx context.Context, r persistence.Stores, t domain.Transaction) (*domain.Transaction, error) {
 	if t.ID == uuid.Nil {
 		t.ID = uuid.Must(uuid.NewV7())
@@ -29,13 +25,21 @@ func (s *Service) post(ctx context.Context, r persistence.Stores, t domain.Trans
 	if err := s.checkFunds(ctx, r, t, accMap); err != nil {
 		return nil, err
 	}
-	if err := s.initiateRail(ctx, &t, currency); err != nil {
+	initiate, err := s.prepareRail(&t)
+	if err != nil {
 		return nil, err
 	}
 	if t.Status == domain.TransactionStatusPending && t.ExpiresAt == nil && t.ExpiresAfter == 0 {
 		t.ExpiresAfter = domain.DefaultHoldTTL
 	}
-	return s.write(ctx, r, t)
+	created, err := s.write(ctx, r, t)
+	if err != nil || !initiate {
+		return created, err
+	}
+	return created, r.Outbox.Enqueue(ctx, domain.OutboxMessage{
+		Command: domain.CommandInitiate, Rail: created.Rail, TransactionID: created.ID,
+		Amount: created.Total(), Currency: currency, Kind: created.Kind,
+	})
 }
 
 // resolveAccounts loads every account the transaction touches and enforces
@@ -62,43 +66,30 @@ func (s *Service) resolveAccounts(ctx context.Context, r persistence.Stores, t d
 	return accMap, currency, nil
 }
 
-// initiateRail asks the transaction's rail to begin moving funds and lets the
-// rail's answer decide whether this posts now or stays pending.
-func (s *Service) initiateRail(ctx context.Context, t *domain.Transaction, currency string) error {
-	if t.RailRef != "" {
-		return nil // a child of an attempt the rail already knows; nothing to initiate
-	}
+// prepareRail resolves the transaction's rail and reports whether it must be
+// asked to move the money. A rail-backed transfer is pending until the rail
+// decides.
+func (s *Service) prepareRail(t *domain.Transaction) (bool, error) {
 	if t.Rail == "" {
 		t.Rail = domain.RailInternal
 	}
 	rail, ok := s.rails.Get(t.Rail)
 	if !ok {
-		return domain.ErrUnknownRail(t.Rail)
+		return false, domain.ErrUnknownRail(t.Rail)
+	}
+	if !t.RailBacked() || t.ParentID != nil {
+		return false, nil // internal, or a child of a transfer the rail already knows
 	}
 	// nothing would ever settle, void or expire it: rail-backed holds are the
-	// rail's to resolve, and an instant rail never sends an outcome
-	if t.Status == domain.TransactionStatusPending && t.RailBacked() && rail.Properties().Instant {
-		return domain.ErrPendingOnInstantRail(t.Rail)
+	// rail's to resolve, and an instant rail decides at once
+	if t.Status == domain.TransactionStatusPending && rail.Properties().Instant {
+		return false, domain.ErrPendingOnInstantRail(t.Rail)
 	}
-	var res ports.RailInitiateResult
-	err := s.telemetry.railCall(ctx, t.Rail, "initiate", func(ctx context.Context) error {
-		var err error
-		res, err = rail.Initiate(ctx, ports.RailInitiateRequest{
-			TransactionID: t.ID, Amount: t.Total(), Currency: currency, Kind: string(t.Kind),
-		})
-		return err
-	})
-	if err != nil {
-		return domain.ErrRailFailed(t.Rail, "initiate", err)
+	t.Status = domain.TransactionStatusPending
+	if t.ExpiresAt == nil {
+		t.ExpiresAfter = rail.Properties().SettlementDelay + domain.SettlementGrace
 	}
-	t.RailRef = res.Ref
-	if res.Settlement == ports.SettlementDeferred {
-		t.Status = domain.TransactionStatusPending
-		if t.ExpiresAt == nil {
-			t.ExpiresAfter = rail.Properties().SettlementDelay + domain.SettlementGrace
-		}
-	}
-	return nil
+	return true, nil
 }
 
 // checkFunds locks the balance rows of every touched account (ids are sorted,

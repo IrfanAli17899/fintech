@@ -83,8 +83,7 @@ type Transaction struct {
 	// time it is recorded. CreatedAt and PostedAt stay the ledger's own times.
 	EffectiveAt *time.Time
 
-	Rail    string // empty = internal
-	RailRef string // provider reference set by the rail
+	Rail string // empty = internal
 }
 
 type Entry struct {
@@ -100,6 +99,15 @@ type Entry struct {
 // then owns its settlement, cancellation and refunds.
 func (t Transaction) RailBacked() bool {
 	return t.Rail != "" && t.Rail != RailInternal
+}
+
+// RailTransactionID is the transaction the rail knows this money by: the
+// hold for a capture of it (the rail settled the hold), else t itself.
+func (t Transaction) RailTransactionID() uuid.UUID {
+	if t.Relation != nil && *t.Relation == RelationCaptures && t.ParentID != nil {
+		return *t.ParentID
+	}
+	return t.ID
 }
 
 func SortIDs(ids []uuid.UUID) {

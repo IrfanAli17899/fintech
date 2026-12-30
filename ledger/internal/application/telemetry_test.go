@@ -99,15 +99,18 @@ func TestLedgerTelemetry(t *testing.T) {
 	})
 
 	db := connectTestDB(t)
-	f := setupWith(t, db, rails.New(db).Registry()) // built after the providers, so its instruments use them
+	m := rails.New(db)
+	f := setupWith(t, db, m.Registry()) // built after the providers, so its instruments use them
+	f.sim = m.Simulator()
 	f.drain(t)
 
 	h := cardHold(t, f)
-	f.applyAll(t, time.Now().Add(72*time.Hour))
+	f.settle(t, h.ID)
 	kids, err := f.svc.Children(f.ctx, h.ID)
 	must(t, err)
 	_, _, err = f.svc.Reverse(f.ctx, application.ReverseCommand{Kind: string(kindRefund), OriginalID: kids[0].ID, Amount: 1000, IdempotencyKey: uuid.NewString()})
 	must(t, err)
+	f.relayAll(t, time.Now())
 
 	if ps := points(t, reader, "ledger.transactions"); !has(ps, map[string]string{"rail": "card", "status": string(domain.TransactionStatusPending), "relation": ""}) ||
 		!has(ps, map[string]string{"rail": "card", "relation": "reverses"}) {
@@ -117,20 +120,20 @@ func TestLedgerTelemetry(t *testing.T) {
 		t.Fatalf("ledger.outcomes: %v", ps)
 	}
 	rd := points(t, reader, "ledger.rail.duration")
-	for _, op := range []string{"initiate", "settle", "reverse"} {
+	for _, op := range []string{"initiate", "refund"} {
 		if !has(rd, map[string]string{"rail": "card", "operation": op, "result": "ok"}) {
 			t.Fatalf("ledger.rail.duration has no card %s: %v", op, rd)
 		}
 	}
-	if ps := points(t, reader, "ledger.outcomes.backlog"); len(ps) != 2 {
-		t.Fatalf("backlog gauge should report due and unapplied: %v", ps)
+	if ps := points(t, reader, "ledger.outcomes.backlog"); len(ps) != 1 {
+		t.Fatalf("backlog gauge should report unapplied decisions: %v", ps)
 	}
 
 	names := map[string]bool{}
 	for _, s := range spans.Ended() {
 		names[s.Name()] = true
 	}
-	for _, want := range []string{"rail.initiate", "rail.settle", "rail.reverse", "outcome.apply", "outcomes.batch"} {
+	for _, want := range []string{"rail.initiate", "rail.refund", "outcome.apply", "outcomes.batch"} {
 		if !names[want] {
 			t.Fatalf("no %s span; got %v", want, names)
 		}

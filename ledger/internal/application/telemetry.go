@@ -2,7 +2,6 @@ package application
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -55,9 +54,9 @@ func newTelemetry(rails ports.RailRegistry) *telemetry {
 			metric.WithDescription("Internal holds voided by expiry"))),
 	}
 	backlog := must(m.Int64ObservableGauge("ledger.outcomes.backlog",
-		metric.WithDescription("Rail outcomes waiting: due for a decision, or decided and not yet applied")))
+		metric.WithDescription("Rail decisions not yet applied to the ledger")))
 	age := must(m.Float64ObservableGauge("ledger.outcomes.oldest_age", metric.WithUnit("s"),
-		metric.WithDescription("Age of the oldest waiting outcome, by state: the worker's lag")))
+		metric.WithDescription("Age of the oldest unapplied decision: the worker's lag")))
 	reg, err := m.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
@@ -65,11 +64,8 @@ func newTelemetry(rails ports.RailRegistry) *telemetry {
 		if err != nil {
 			return err
 		}
-		due, unapplied := metric.WithAttributes(attribute.String("state", "due")), metric.WithAttributes(attribute.String("state", "unapplied"))
-		o.ObserveInt64(backlog, b.Due, due)
-		o.ObserveInt64(backlog, b.Unapplied, unapplied)
-		o.ObserveFloat64(age, b.OldestDue.Seconds(), due)
-		o.ObserveFloat64(age, b.OldestUnapplied.Seconds(), unapplied)
+		o.ObserveInt64(backlog, b.Unapplied)
+		o.ObserveFloat64(age, b.OldestUnapplied.Seconds())
 		return nil
 	}, backlog, age)
 	must(struct{}{}, err)
@@ -105,7 +101,8 @@ func (t *telemetry) outcome(ctx context.Context, o ports.Outcome, result string)
 }
 
 // railCall runs one call to a rail as a span and a duration sample, with its
-// result: ok, bounced (the rail refused, a normal answer) or error.
+// result: ok or error. A refusal is a decision the rail records, not a
+// result of the call.
 func (t *telemetry) railCall(ctx context.Context, rail, op string, call func(context.Context) error) error {
 	ctx, span := tracer().Start(ctx, "rail."+op, trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(attribute.String("rail", rail)))
@@ -114,11 +111,7 @@ func (t *telemetry) railCall(ctx context.Context, rail, op string, call func(con
 	err := call(ctx)
 
 	result := "ok"
-	var bounce *ports.RailBounce
-	switch {
-	case errors.As(err, &bounce):
-		result = "bounced"
-	case err != nil:
+	if err != nil {
 		result = "error"
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
