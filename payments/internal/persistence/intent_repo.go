@@ -148,3 +148,29 @@ func (r *IntentRepo) list(ctx context.Context, where string, args ...any) ([]*do
 	}
 	return out, nil
 }
+
+// ByLedgerRange returns the intents whose hold is a ledger transaction with an
+// id after `after` and up to `through` (nil: no upper bound), by that id.
+func (r *IntentRepo) ByLedgerRange(ctx context.Context, after uuid.UUID, through *uuid.UUID) ([]*domain.Intent, error) {
+	return r.list(ctx, `ledger_transaction_id > $1 AND ($2::uuid IS NULL OR ledger_transaction_id <= $2)
+		ORDER BY ledger_transaction_id`, after, through)
+}
+
+// ByIDs returns the intents with the given ids; missing ones are left out.
+func (r *IntentRepo) ByIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*domain.Intent, error) {
+	got, err := r.list(ctx, `id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]*domain.Intent, len(got))
+	for _, i := range got {
+		out[i.ID] = i
+	}
+	return out, nil
+}
+
+// Processing pages the intents still waiting for their rail, created before
+// `before`, by id.
+func (r *IntentRepo) Processing(ctx context.Context, before time.Time, after uuid.UUID, limit int) ([]*domain.Intent, error) {
+	return r.list(ctx, `status = 'processing' AND created_at < $1 AND id > $2 ORDER BY id LIMIT $3`, before, after, limit)
+}

@@ -64,3 +64,15 @@ type AccountEntry struct {
 	Status        TransactionStatus
 	ParentID      *uuid.UUID
 }
+
+// TransactionState is a transaction's money and where it stands, without its
+// entries: what a managing module needs to reconcile against its own records.
+type TransactionState struct {
+	ID        uuid.UUID
+	Relation  *TransactionRelation
+	ParentID  *uuid.UUID
+	Status    TransactionStatus
+	Total     int64
+	Currency  string
+	CreatedAt time.Time
+}

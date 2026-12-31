@@ -2,6 +2,7 @@ package application_test
 
 import (
 	"context"
+	"github.com/irfanali17899/fintech/payments/internal/domain"
 	"testing"
 	"time"
 
@@ -102,11 +103,22 @@ func TestPaymentsTelemetry(t *testing.T) {
 	if ps := metricPoints(t, reader, "payments.outcomes.backlog"); len(ps) != 1 {
 		t.Fatalf("backlog gauge: %v", ps)
 	}
+	_, err := f.svc.Reconcile(f.ctx, time.Now(), 500)
+	must(t, err)
+	kinds := map[any]bool{}
+	for _, p := range metricPoints(t, reader, "payments.reconcile.findings") {
+		kinds[p["kind"]] = true
+	}
+	for _, k := range domain.FindingKinds {
+		if !kinds[string(k)] {
+			t.Fatalf("payments.reconcile.findings: no %s point; every kind is recorded, at zero when absent: %v", k, kinds)
+		}
+	}
 	names := map[string]bool{}
 	for _, s := range spans.Ended() {
 		names[s.Name()] = true
 	}
-	for _, want := range []string{"rail.initiate", "outcome.apply", "outcomes.batch"} {
+	for _, want := range []string{"rail.initiate", "outcome.apply", "outcomes.batch", "reconcile"} {
 		if !names[want] {
 			t.Fatalf("no %s span; got %v", want, names)
 		}

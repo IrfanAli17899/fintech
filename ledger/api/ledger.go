@@ -39,6 +39,10 @@ type Ledger interface {
 	Settle(ctx context.Context, cmd Settle) (Result, error)
 
 	GetTransaction(ctx context.Context, id uuid.UUID) (Transaction, error)
+	// Transactions pages, by id, the transactions a module manages, so it can
+	// reconcile them against its own records. Closing rows are not listed:
+	// each transaction carries its status.
+	Transactions(ctx context.Context, q TransactionQuery) (TransactionPage, error)
 }
 
 type callerKey struct{}

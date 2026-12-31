@@ -212,3 +212,27 @@ type Finding struct {
 	Kind   string // trial_balance, balance_drift
 	Detail string
 }
+
+// TransactionQuery pages a module's managed transactions after an id.
+type TransactionQuery struct {
+	ManagedBy string
+	After     uuid.UUID // uuid.Nil for the first page
+	Limit     int       // 0 or above 500 = 500
+}
+
+type TransactionPage struct {
+	Transactions []TransactionState
+	More         bool // another page follows: ask again after the last id
+}
+
+// TransactionState is a transaction's money and where it stands, without its
+// entries.
+type TransactionState struct {
+	ID        uuid.UUID
+	Relation  string     // "", "captures" or "reverses"
+	ParentID  *uuid.UUID // set when Relation is
+	Status    string
+	Total     int64
+	Currency  string
+	CreatedAt time.Time
+}

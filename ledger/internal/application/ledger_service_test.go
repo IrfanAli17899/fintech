@@ -1953,3 +1953,55 @@ func TestCheckpoint_DriftIsFoundAndAStaleCheckpointIsNot(t *testing.T) {
 	must(t, f.svc.RebuildBalances(f.ctx))
 	f.verifyClean(t)
 }
+
+func TestManaged_PagesAModulesTransactions(t *testing.T) {
+	f := setup(t)
+	l := adapter.NewLedger(f.svc)
+	cash, from, to := f.account(t, domain.AccountAsset), f.account(t, domain.AccountLiability), f.account(t, domain.AccountLiability)
+	f.post(t, transfer(cash, from, 10_000, uuid.NewString()))
+	module := "probe-" + uuid.NewString()[:8]
+	var mine []uuid.UUID
+	for i := range 3 {
+		res, err := l.Post(api.AsModule(f.ctx, module), api.PostTransaction{
+			IdempotencyKey: uuid.NewString(), Kind: "payment", Status: string(domain.TransactionStatusPending), Managed: true,
+			Entries: []api.EntryInput{
+				{AccountID: from, Amount: int64(100 * (i + 1)), Direction: string(domain.EntryDirectionDebit)},
+				{AccountID: to, Amount: int64(100 * (i + 1)), Direction: string(domain.EntryDirectionCredit)},
+			},
+		})
+		must(t, err)
+		mine = append(mine, res.Transaction.ID)
+	}
+	_, err := l.Settle(api.AsModule(f.ctx, module), api.Settle{IdempotencyKey: uuid.NewString(), TransactionID: mine[1]})
+	must(t, err)
+	f.post(t, transfer(from, to, 50, uuid.NewString())) // unmanaged: not listed
+
+	var got []api.TransactionState
+	for after, pages := uuid.Nil, 0; ; pages++ {
+		page, err := l.Transactions(f.ctx, api.TransactionQuery{ManagedBy: module, After: after, Limit: 2})
+		must(t, err)
+		got = append(got, page.Transactions...)
+		if !page.More {
+			if pages != 1 {
+				t.Fatalf("pages = %d, want 2", pages+1)
+			}
+			break
+		}
+		after = page.Transactions[len(page.Transactions)-1].ID
+	}
+	if len(got) != 3 {
+		t.Fatalf("listed %d, want 3 (the settles row is not listed): %+v", len(got), got)
+	}
+	for i, s := range got {
+		want := "pending"
+		if i == 1 {
+			want = "posted"
+		}
+		if s.ID != mine[i] || s.Status != want || s.Total != int64(100*(i+1)) || s.Currency != "PKR" {
+			t.Fatalf("transaction %d: %+v", i, s)
+		}
+	}
+	if _, err := l.Transactions(f.ctx, api.TransactionQuery{}); !errdefs.Is(err, codes.CallerRequired) {
+		t.Fatalf("no module: want CALLER_REQUIRED, got %v", err)
+	}
+}

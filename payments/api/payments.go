@@ -71,3 +71,29 @@ type Payment struct {
 	CreatedAt           time.Time
 	Replayed            bool // the key was used before; this is the payment as it stands now
 }
+
+// PaymentsAdmin is for operators. The module wires it to its own admin
+// transport and never hands it to another module.
+type PaymentsAdmin interface {
+	// Reconcile compares payments with the ledger, the rails with payments,
+	// and the bank's statements with the rails. It never changes anything.
+	Reconcile(ctx context.Context) (ReconciliationReport, error)
+}
+
+type ReconciliationReport struct {
+	At              time.Time
+	LedgerChecked   int
+	AttemptsChecked int
+	Findings        []Finding
+}
+
+// Finding is one thing reconciliation could not make agree. Kind says what
+// has to happen next, Reason how the two sides differ.
+type Finding struct {
+	Kind                string
+	Reason              string
+	Rail                string
+	PaymentID           uuid.UUID // uuid.Nil when payments has no record
+	LedgerTransactionID uuid.UUID // uuid.Nil when not about a ledger transaction
+	Detail              string
+}

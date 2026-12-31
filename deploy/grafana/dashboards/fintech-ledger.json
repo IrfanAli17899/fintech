@@ -209,7 +209,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Transactions written per second, by rail and status",
+      "title": "Transactions written per second, by managing module and status",
       "description": "",
       "id": 7,
       "datasource": {
@@ -229,8 +229,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (rail, status, relation) (rate(ledger_transactions_total{job=\"fintech\"}[1m]))",
-          "legendFormat": "{{rail}} {{status}} {{relation}}"
+          "expr": "sum by (managed_by, status, relation) (rate(ledger_transactions_total{job=\"fintech\"}[1m]))",
+          "legendFormat": "{{managed_by}} {{status}} {{relation}}"
         }
       ],
       "fieldConfig": {
@@ -271,7 +271,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (le, rail, operation) (rate(ledger_rail_duration_seconds_bucket{job=\"fintech\"}[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le, rail, operation) (rate(payments_rail_duration_seconds_bucket{job=\"fintech\"}[5m])))",
           "legendFormat": "{{rail}} {{operation}}"
         }
       ],
@@ -313,7 +313,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (result) (rate(ledger_outcomes_total{job=\"fintech\"}[5m]))",
+          "expr": "sum by (result) (rate(payments_outcomes_total{job=\"fintech\"}[5m]))",
           "legendFormat": "{{result}}"
         }
       ],
@@ -355,8 +355,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "ledger_outcomes_backlog{job=\"fintech\"}",
-          "legendFormat": "{{state}}"
+          "expr": "payments_outcomes_backlog{job=\"fintech\"}",
+          "legendFormat": "unapplied"
         }
       ],
       "fieldConfig": {
@@ -397,8 +397,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "ledger_outcomes_oldest_age_seconds{job=\"fintech\"}",
-          "legendFormat": "{{state}}"
+          "expr": "payments_outcomes_oldest_age_seconds{job=\"fintech\"}",
+          "legendFormat": "oldest"
         }
       ],
       "fieldConfig": {
@@ -439,7 +439,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(ledger_reconcile_findings{job=\"fintech\"})",
+          "expr": "sum({__name__=~\"(ledger|payments)_reconcile_findings\", job=\"fintech\"})",
           "legendFormat": "findings",
           "instant": true
         }

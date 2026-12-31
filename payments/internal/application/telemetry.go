@@ -10,6 +10,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/irfanali17899/fintech/payments/internal/domain"
 	"github.com/irfanali17899/fintech/payments/ports"
 	"github.com/irfanali17899/fintech/platform/obs"
 )
@@ -26,6 +27,7 @@ func tracer() trace.Tracer { return otel.Tracer(scope) }
 type telemetry struct {
 	outcomes     metric.Int64Counter
 	railDuration metric.Float64Histogram
+	findings     metric.Int64Gauge
 	unregister   func() error
 }
 
@@ -36,6 +38,8 @@ func newTelemetry(rails ports.RailRegistry) *telemetry {
 			metric.WithDescription("Rail outcomes handled by the worker, by rail, kind and result"))),
 		railDuration: must(m.Float64Histogram("payments.rail.duration", metric.WithUnit("s"),
 			metric.WithDescription("Time spent in calls to a rail, by rail, operation and result"))),
+		findings: must(m.Int64Gauge("payments.reconcile.findings",
+			metric.WithDescription("Findings in the last reconciliation run, by kind"))),
 	}
 	backlog := must(m.Int64ObservableGauge("payments.outcomes.backlog",
 		metric.WithDescription("Rail decisions not yet applied")))
@@ -91,4 +95,16 @@ func (t *telemetry) railCall(ctx context.Context, rail, op string, call func(con
 	t.railDuration.Record(ctx, elapsed().Seconds(), metric.WithAttributes(
 		attribute.String("rail", rail), attribute.String("operation", op), attribute.String("result", result)))
 	return err
+}
+
+// reconciled records every kind on every run, at zero when absent, so a
+// cleared finding does not linger on a dashboard at its last value.
+func (t *telemetry) reconciled(ctx context.Context, rep *domain.ReconciliationReport) {
+	counts := map[domain.FindingKind]int64{}
+	for _, f := range rep.Findings {
+		counts[f.Kind]++
+	}
+	for _, k := range domain.FindingKinds {
+		t.findings.Record(ctx, counts[k], metric.WithAttributes(attribute.String("kind", string(k))))
+	}
 }

@@ -268,3 +268,31 @@ func (r *TransactionRepo) Summary(ctx context.Context, id uuid.UUID) (domain.Tra
 	}
 	return s, nil
 }
+
+// Managed pages the transactions a module manages by id, closing rows left
+// out: each listed transaction carries its own status.
+func (r *TransactionRepo) Managed(ctx context.Context, managedBy string, after uuid.UUID, limit int) ([]domain.TransactionState, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT t.id, t.relation, t.parent_id, t.status, t.created_at,
+			(SELECT COALESCE(SUM(e.amount), 0) FROM ledger.entries e WHERE e.transaction_id = t.id AND e.direction = 'debit'),
+			(SELECT a.currency FROM ledger.entries e JOIN ledger.accounts a ON a.id = e.account_id WHERE e.transaction_id = t.id LIMIT 1)
+		FROM ledger.transactions_current t
+		WHERE t.managed_by = $1 AND t.id > $2
+		ORDER BY t.id LIMIT $3`, managedBy, after, limit)
+	if err != nil {
+		return nil, errdefs.Internalf(err, "list managed transactions")
+	}
+	defer rows.Close()
+	var out []domain.TransactionState
+	for rows.Next() {
+		var s domain.TransactionState
+		if err := rows.Scan(&s.ID, &s.Relation, &s.ParentID, &s.Status, &s.CreatedAt, &s.Total, &s.Currency); err != nil {
+			return nil, errdefs.Internalf(err, "scan managed transaction")
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errdefs.Internalf(err, "list managed transactions rows")
+	}
+	return out, nil
+}

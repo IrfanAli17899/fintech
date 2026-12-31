@@ -140,3 +140,20 @@ func (l *Ledger) GetTransaction(ctx context.Context, id uuid.UUID) (api.Transact
 	t, err := l.svc.GetTransaction(ctx, id)
 	return transaction(t), err
 }
+
+func (l *Ledger) Transactions(ctx context.Context, q api.TransactionQuery) (api.TransactionPage, error) {
+	ts, more, err := l.svc.Managed(ctx, q.ManagedBy, q.After, q.Limit)
+	if err != nil {
+		return api.TransactionPage{}, err
+	}
+	out := api.TransactionPage{Transactions: make([]api.TransactionState, len(ts)), More: more}
+	for i, t := range ts {
+		rel := ""
+		if t.Relation != nil {
+			rel = string(*t.Relation)
+		}
+		out.Transactions[i] = api.TransactionState{ID: t.ID, Relation: rel, ParentID: t.ParentID,
+			Status: string(t.Status), Total: t.Total, Currency: t.Currency, CreatedAt: t.CreatedAt}
+	}
+	return out, nil
+}

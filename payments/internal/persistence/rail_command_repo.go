@@ -86,3 +86,29 @@ func (r *RailCommandRepo) RecordFailure(ctx context.Context, id uuid.UUID, cause
 	}
 	return nil
 }
+
+// Stuck returns unsent commands that have failed at least `failures` times.
+func (r *RailCommandRepo) Stuck(ctx context.Context, failures int) ([]domain.RailCommand, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id, command, rail, intent_id, original_intent_id, amount,
+		       COALESCE(currency, ''), COALESCE(kind, ''), attempt_count, last_error, created_at
+		FROM payments.rail_commands
+		WHERE sent_at IS NULL AND attempt_count >= $1
+		ORDER BY created_at`, failures)
+	if err != nil {
+		return nil, errdefs.Internalf(err, "stuck rail commands")
+	}
+	defer rows.Close()
+	var out []domain.RailCommand
+	for rows.Next() {
+		var m domain.RailCommand
+		if err := scanRailCommand(rows, &m); err != nil {
+			return nil, errdefs.Internalf(err, "scan rail command")
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errdefs.Internalf(err, "stuck rail commands rows")
+	}
+	return out, nil
+}

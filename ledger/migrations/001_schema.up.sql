@@ -56,6 +56,8 @@ CREATE INDEX transactions_parent_relation_idx
 CREATE UNIQUE INDEX transactions_one_close_idx
   ON ledger.transactions(parent_id) WHERE relation IN ('settles', 'voids');
 CREATE INDEX transactions_pending_expiry_idx ON ledger.transactions(expires_at) WHERE pending;
+-- a managing module pages its transactions for reconciliation
+CREATE INDEX transactions_managed_idx ON ledger.transactions(managed_by, id) WHERE managed_by IS NOT NULL;
 CREATE UNIQUE INDEX transactions_seq_idx ON ledger.transactions(seq);
 
 -- what every read sees: money transactions with their derived status.
