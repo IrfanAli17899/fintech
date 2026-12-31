@@ -1,4 +1,4 @@
-# Story 23: Payments owns the rails
+# Story 24: Payments owns the rails
 
 **Goal:** the ledger is a book of record and never talks to the outside
 world. A `payments` module takes a request, holds the money in the ledger,
