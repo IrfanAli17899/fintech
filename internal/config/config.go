@@ -20,9 +20,8 @@ type Config struct {
 	Addr        string // ADDR: where the server listens
 	AdminAddr   string // ADMIN_ADDR: where admin routes listen; keep it private
 	DatabaseURL string // DATABASE_URL: required in prod; dev has a local default
-	// DBMaxOpen is the pool size per replica. A rail-backed post holds two
-	// connections, so replicas × DB_MAX_OPEN must stay under Postgres's
-	// max_connections with headroom (docs/ARCHITECTURE.md).
+	// DBMaxOpen is the pool size per replica, so replicas × DB_MAX_OPEN must
+	// stay under Postgres's max_connections with headroom (docs/ARCHITECTURE.md).
 	DBMaxOpen       int
 	RequestTimeout  time.Duration // REQUEST_TIMEOUT: deadline on every request
 	ShutdownTimeout time.Duration // SHUTDOWN_TIMEOUT: grace for in-flight requests
