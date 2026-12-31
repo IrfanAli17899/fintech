@@ -10,7 +10,6 @@ import (
 	"github.com/irfanali17899/fintech/ledger/internal/application"
 	"github.com/irfanali17899/fintech/ledger/internal/persistence"
 	transporthttp "github.com/irfanali17899/fintech/ledger/internal/transport/http"
-	"github.com/irfanali17899/fintech/ledger/ports"
 	"github.com/irfanali17899/fintech/platform/database"
 	"github.com/irfanali17899/fintech/platform/scheduler"
 )
@@ -21,6 +20,7 @@ type Module struct {
 	ledger   *adapter.Ledger
 	jobs     []*scheduler.Loop
 	handlers []interface{ RegisterRoutes(*http.ServeMux) }
+	admin    *transporthttp.AdminHandler
 }
 
 // Option changes one of the ledger's limits from its default.
@@ -32,28 +32,35 @@ func WithMaxBackdate(d time.Duration) Option {
 	return func(p *application.Policy) { p.MaxBackdate = d }
 }
 
-func New(db *database.DB, rails ports.RailRegistry, opts ...Option) *Module {
+// WithKeyTTL sets how long a caller's idempotency key is kept (default 30
+// days); a retry after that is treated as a new request.
+func WithKeyTTL(d time.Duration) Option {
+	return func(p *application.Policy) { p.KeyTTL = d }
+}
+
+func New(db *database.DB, opts ...Option) *Module {
 	policy := application.DefaultPolicy
 	for _, o := range opts {
 		o(&policy)
 	}
 	stores := persistence.NewStores(db)
-	svc := application.NewService(persistence.NewUnitOfWork(db, stores), stores, rails, policy)
+	svc := application.NewService(persistence.NewUnitOfWork(db, stores), stores, policy)
 
 	ledger := adapter.NewLedger(svc)
 	return &Module{
 		db:     db,
 		svc:    svc,
 		ledger: ledger,
+		admin:  transporthttp.NewAdminHandler(adapter.NewAdmin(svc)),
 		jobs: []*scheduler.Loop{
 			scheduler.New("expire-holds", time.Minute, svc.ExpirerJob(500)),
-			scheduler.New("outcomes", time.Minute, svc.OutcomesJob(20)),
+			scheduler.New("checkpoint", 5*time.Minute, svc.CheckpointJob()),
 			scheduler.New("reconcile", 15*time.Minute, svc.ReconcileJob(50)),
+			scheduler.New("expire-keys", time.Hour, svc.KeysJob(1000)),
 		},
 		handlers: []interface{ RegisterRoutes(*http.ServeMux) }{
 			transporthttp.NewAccountHandler(ledger),
 			transporthttp.NewTransactionHandler(ledger),
-			transporthttp.NewAdminHandler(adapter.NewAdmin(svc)),
 		},
 	}
 }
@@ -68,6 +75,12 @@ func (m *Module) Migrate(ctx context.Context, db *database.DB, dbURL string) err
 // accessor for the admin surface: it is wired to this module's own transport
 // and never handed to another module.
 func (m *Module) API() api.Ledger { return m.ledger }
+
+// RegisterAdminRoutes serves rebuild, verify and reconciliation: for the
+// private admin listener only.
+func (m *Module) RegisterAdminRoutes(mux *http.ServeMux) {
+	m.admin.RegisterRoutes(mux)
+}
 
 func (m *Module) RegisterRoutes(mux *http.ServeMux) {
 	for _, h := range m.handlers {

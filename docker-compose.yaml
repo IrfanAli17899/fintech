@@ -1,15 +1,15 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:18-alpine
     container_name: fintech-db
     environment:
       POSTGRES_USER: fintech
       POSTGRES_PASSWORD: fintech
       POSTGRES_DB: fintech
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata18:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U fintech -d fintech"]
       interval: 5s
@@ -23,12 +23,12 @@ services:
     image: grafana/otel-lgtm:0.38.0
     container_name: fintech-otel
     ports:
-      - "3000:3000" # Grafana
-      - "4318:4318" # OTLP over HTTP
-      - "9090:9090" # Prometheus, for querying directly
+      - "127.0.0.1:3000:3000" # Grafana
+      - "127.0.0.1:4318:4318" # OTLP over HTTP
+      - "127.0.0.1:9090:9090" # Prometheus, for querying directly
     volumes:
       - ./deploy/grafana/provisioning.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/fintech.yaml:ro
       - ./deploy/grafana/dashboards:/otel-lgtm/fintech-dashboards:ro
 
 volumes:
-  pgdata:
+  pgdata18:

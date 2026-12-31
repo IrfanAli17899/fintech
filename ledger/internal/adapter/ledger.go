@@ -69,24 +69,30 @@ func (l *Ledger) History(ctx context.Context, accountID uuid.UUID, q api.History
 		out.Entries[i] = api.AccountEntry{
 			Seq: e.Seq, Amount: e.Amount, Direction: string(e.Direction),
 			CreatedAt: e.CreatedAt, PostedAt: e.PostedAt, EffectiveAt: e.EffectiveAt, TransactionID: e.TransactionID,
-			Kind: string(e.Kind), Description: e.Description, Status: string(e.Status), Rail: e.Rail, ParentID: e.ParentID,
+			Kind: string(e.Kind), Description: e.Description, Status: string(e.Status), ParentID: e.ParentID,
 		}
 	}
 	return out, nil
 }
 
 func (l *Ledger) Post(ctx context.Context, cmd api.PostTransaction) (res api.Result, err error) {
-	ctx, span := traced(ctx, "Post", attribute.String("kind", cmd.Kind), attribute.String("rail", cmd.Rail))
+	ctx, span := traced(ctx, "Post", attribute.String("kind", cmd.Kind))
 	defer func() { end(span, resultish{res.Replayed}, err) }()
+	var managedBy string
+	if cmd.Managed {
+		if managedBy = api.CallerModule(ctx); managedBy == "" {
+			return api.Result{}, domain.ErrCallerRequired()
+		}
+	}
 	entries := make([]domain.Entry, len(cmd.Entries))
 	for i, e := range cmd.Entries {
 		entries[i] = domain.Entry{AccountID: e.AccountID, Amount: e.Amount, Direction: domain.EntryDirection(e.Direction)}
 	}
-	return result(l.svc.Post(ctx, domain.Transaction{
+	return result(l.svc.PostAs(ctx, api.CallerModule(ctx), domain.Transaction{
 		IdempotencyKey: cmd.IdempotencyKey,
 		Kind:           domain.TransactionKind(cmd.Kind),
 		Status:         domain.TransactionStatus(cmd.Status),
-		Rail:           cmd.Rail,
+		ManagedBy:      managedBy,
 		ExpiresAt:      cmd.ExpiresAt,
 		Entries:        entries,
 		Description:    cmd.Description,
@@ -100,6 +106,7 @@ func (l *Ledger) Reverse(ctx context.Context, cmd api.Reverse) (res api.Result, 
 	defer func() { end(span, resultish{res.Replayed}, err) }()
 	return result(l.svc.Reverse(ctx, application.ReverseCommand{
 		Kind: cmd.Kind, OriginalID: cmd.TransactionID, Amount: cmd.Amount, IdempotencyKey: cmd.IdempotencyKey,
+		Caller: api.CallerModule(ctx), Pending: cmd.Pending,
 	}))
 }
 
@@ -108,6 +115,7 @@ func (l *Ledger) Capture(ctx context.Context, cmd api.Capture) (res api.Result, 
 	defer func() { end(span, resultish{res.Replayed}, err) }()
 	return result(l.svc.Capture(ctx, application.CaptureCommand{
 		HoldID: cmd.HoldID, Amount: cmd.Amount, Final: cmd.Final, IdempotencyKey: cmd.IdempotencyKey,
+		Caller: api.CallerModule(ctx),
 	}))
 }
 
@@ -116,10 +124,36 @@ func (l *Ledger) Void(ctx context.Context, cmd api.Void) (res api.Result, err er
 	defer func() { end(span, resultish{res.Replayed}, err) }()
 	return result(l.svc.Void(ctx, application.VoidCommand{
 		HoldID: cmd.HoldID, Reason: cmd.Reason, IdempotencyKey: cmd.IdempotencyKey,
+		Caller: api.CallerModule(ctx),
+	}))
+}
+
+func (l *Ledger) Settle(ctx context.Context, cmd api.Settle) (res api.Result, err error) {
+	ctx, span := traced(ctx, "Settle")
+	defer func() { end(span, resultish{res.Replayed}, err) }()
+	return result(l.svc.Settle(ctx, application.SettleCommand{
+		ID: cmd.TransactionID, IdempotencyKey: cmd.IdempotencyKey, Caller: api.CallerModule(ctx),
 	}))
 }
 
 func (l *Ledger) GetTransaction(ctx context.Context, id uuid.UUID) (api.Transaction, error) {
 	t, err := l.svc.GetTransaction(ctx, id)
 	return transaction(t), err
+}
+
+func (l *Ledger) Transactions(ctx context.Context, q api.TransactionQuery) (api.TransactionPage, error) {
+	ts, more, err := l.svc.Managed(ctx, q.ManagedBy, q.After, q.Limit)
+	if err != nil {
+		return api.TransactionPage{}, err
+	}
+	out := api.TransactionPage{Transactions: make([]api.TransactionState, len(ts)), More: more}
+	for i, t := range ts {
+		rel := ""
+		if t.Relation != nil {
+			rel = string(*t.Relation)
+		}
+		out.Transactions[i] = api.TransactionState{ID: t.ID, Relation: rel, ParentID: t.ParentID,
+			Status: string(t.Status), Total: t.Total, Currency: t.Currency, CreatedAt: t.CreatedAt}
+	}
+	return out, nil
 }

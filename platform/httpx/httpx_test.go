@@ -30,3 +30,15 @@ func TestRateLimitedIs429WithRetryAfter(t *testing.T) {
 		t.Fatalf("without a known wait: %d %q", rec.Code, rec.Header().Get("Retry-After"))
 	}
 }
+
+func TestOversizedBodyIs413(t *testing.T) {
+	h := httpx.LimitBody(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := httpx.Decode[map[string]string](r)
+		httpx.WriteError(w, err)
+	}), 16)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/", strings.NewReader(`{"a":"`+strings.Repeat("x", 64)+`"}`)))
+	if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "BODY_TOO_LARGE") {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+}

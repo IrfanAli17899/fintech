@@ -42,6 +42,10 @@ func (f *fakeLedger) Capture(_ context.Context, cmd api.Capture) (api.Result, er
 
 func (f *fakeLedger) Void(_ context.Context, _ api.Void) (api.Result, error) { return f.result, f.err }
 
+func (f *fakeLedger) Reverse(_ context.Context, _ api.Reverse) (api.Result, error) {
+	return f.result, f.err
+}
+
 func (f *fakeLedger) GetTransaction(_ context.Context, _ uuid.UUID) (api.Transaction, error) {
 	return f.result.Transaction, f.err
 }
@@ -84,7 +88,7 @@ const postBody = `{"kind":"topup","idempotency_key":"k1","entries":[]}`
 
 func TestPost_NewIs201ReplayIs200(t *testing.T) {
 	f := &fakeLedger{result: api.Result{Transaction: api.Transaction{
-		ID: uuid.New(), Status: api.StatusPending, Rail: "card",
+		ID: uuid.New(), Status: api.StatusPending, ManagedBy: "payments",
 		Summary: api.Summary{Total: 5000, Remaining: 5000, Settlement: api.StatusPending},
 	}}}
 	mux := serve(f, &fakeAdmin{})
@@ -93,13 +97,23 @@ func TestPost_NewIs201ReplayIs200(t *testing.T) {
 	if code != http.StatusCreated {
 		t.Fatalf("new transaction: status %d, want 201", code)
 	}
-	if body["status"] != "pending" || body["summary"].(map[string]any)["total"] != float64(5000) {
+	if body["status"] != "pending" || body["managed_by"] != "payments" || body["summary"].(map[string]any)["total"] != float64(5000) {
 		t.Fatalf("response shape: %v", body)
 	}
 
 	f.result.Replayed = true
 	if code, _ := do(t, mux, "POST", "/transactions", postBody); code != http.StatusOK {
 		t.Fatalf("replay: status %d, want 200", code)
+	}
+}
+
+// a pending refund is for a managing module, never for HTTP: the field
+// does not exist there
+func TestReverse_PendingIsNotOnHTTP(t *testing.T) {
+	code, body := do(t, serve(&fakeLedger{}, &fakeAdmin{}), "POST", "/transactions/"+uuid.NewString()+"/reverse",
+		`{"idempotency_key":"k","kind":"refund","pending":true}`)
+	if code != http.StatusBadRequest || body["code"] != "UNKNOWN_FIELD" {
+		t.Fatalf("status %d body %v", code, body)
 	}
 }
 
@@ -111,7 +125,7 @@ func TestErrors_MapToStatusAndCode(t *testing.T) {
 	}{
 		{errdefs.Validationf(codes.IdempotencyKeyRequired, "idempotency key is required"), http.StatusBadRequest, codes.IdempotencyKeyRequired},
 		{errdefs.Validationf(codes.InsufficientFunds, "not enough"), http.StatusBadRequest, codes.InsufficientFunds},
-		{errdefs.Conflictf(codes.HoldAlreadySettling, "settled"), http.StatusConflict, codes.HoldAlreadySettling},
+		{errdefs.Conflictf(codes.TransactionNotPending, "not pending"), http.StatusConflict, codes.TransactionNotPending},
 		{errdefs.NotFoundf(codes.TransactionNotFound, "no such transaction"), http.StatusNotFound, codes.TransactionNotFound},
 	}
 	for _, c := range cases {
@@ -142,6 +156,8 @@ func TestRequestErrors_NeverReachTheLedger(t *testing.T) {
 	mux := serve(&fakeLedger{}, &fakeAdmin{}) // any call into the ledger would panic
 	for _, c := range []struct{ method, path, body, code string }{
 		{"POST", "/transactions", `{"kind":`, "INVALID_JSON"},
+		{"POST", "/transactions", `{"kind":"x","idempotncy_key":"k"}`, "UNKNOWN_FIELD"},
+		{"POST", "/transactions", `{"kind":"x"} {"kind":"y"}`, "INVALID_JSON"},
 		{"GET", "/transactions/not-a-uuid", "", ""},
 		{"GET", "/accounts", "", "MISSING_QUERY_PARAM"},
 	} {
@@ -154,11 +170,10 @@ func TestRequestErrors_NeverReachTheLedger(t *testing.T) {
 
 func TestReconciliation_ReportShape(t *testing.T) {
 	a := &fakeAdmin{report: api.ReconciliationReport{
-		AttemptsChecked: 3,
 		Findings: []api.Finding{
-			{Kind: "divergence", Reason: "voided_but_live"},
-			{Kind: "divergence", Reason: "voided_but_live"},
-			{Kind: "orphan_attempt"},
+			{Kind: "balance_drift"},
+			{Kind: "balance_drift"},
+			{Kind: "trial_balance"},
 		},
 		TrialBalance: []api.TrialBalanceLine{{Currency: "PKR", AccountType: "asset", Sums: api.Sums{Debits: 700}}},
 	}}
@@ -167,7 +182,7 @@ func TestReconciliation_ReportShape(t *testing.T) {
 		t.Fatalf("status %d clean %v", code, body["clean"])
 	}
 	counts := body["counts"].(map[string]any)
-	if counts["divergence:voided_but_live"] != float64(2) || counts["orphan_attempt"] != float64(1) {
+	if counts["balance_drift"] != float64(2) || counts["trial_balance"] != float64(1) {
 		t.Fatalf("counts: %v", counts)
 	}
 	line := body["trial_balance"].([]any)[0].(map[string]any)

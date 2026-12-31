@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/irfanali17899/fintech/platform/errdefs"
 	"github.com/irfanali17899/fintech/platform/httpx"
 	"github.com/irfanali17899/fintech/platform/obs"
 	"go.opentelemetry.io/otel/trace"
@@ -79,6 +81,22 @@ func TestAccessLogLine(t *testing.T) {
 	}
 	if fail["status"] != float64(502) || fail["level"] != "ERROR" {
 		t.Fatalf("5xx line: %v", fail)
+	}
+}
+
+func TestInternalErrorCauseIsOnTheAccessLine(t *testing.T) {
+	records := capture(t, slog.LevelInfo)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /boom", func(w http.ResponseWriter, _ *http.Request) {
+		httpx.WriteError(w, errdefs.Internalf(errors.New("pool exhausted"), "load account"))
+	})
+	req := httptest.NewRequest("GET", "/boom", nil)
+	req.Header.Set("X-Request-Id", "req-7")
+	httpx.RequestID(httpx.AccessLog(mux)).ServeHTTP(httptest.NewRecorder(), req)
+
+	got := records()
+	if len(got) != 1 || got[0]["error"] != "pool exhausted" || got[0]["request_id"] != "req-7" || got[0]["status"] != float64(500) {
+		t.Fatalf("want one access line with the cause and request id, got %v", got)
 	}
 }
 

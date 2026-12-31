@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,6 +23,7 @@ var statusByCategory = map[errdefs.Category]int{
 	errdefs.NotFound:        http.StatusNotFound,
 	errdefs.Conflict:        http.StatusConflict,
 	errdefs.RateLimited:     http.StatusTooManyRequests,
+	errdefs.TooLarge:        http.StatusRequestEntityTooLarge,
 	errdefs.Internal:        http.StatusInternalServerError,
 }
 
@@ -31,10 +34,25 @@ type errorResponse struct {
 
 // --- input ---
 
+// Decode reads exactly one JSON value into a T. A field T does not have is
+// refused, not ignored: on a money API a misspelt field must not silently
+// fall back to its zero value.
 func Decode[T any](r *http.Request) (T, error) {
 	var v T
-	if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	err := dec.Decode(&v)
+	var tooBig *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooBig):
+		return v, errdefs.TooLargef("BODY_TOO_LARGE", "request body is over %d bytes", tooBig.Limit)
+	case err != nil && strings.HasPrefix(err.Error(), "json: unknown field "):
+		return v, errdefs.Validationf("UNKNOWN_FIELD", "request body has %s", strings.TrimPrefix(err.Error(), "json: "))
+	case err != nil:
 		return v, errdefs.Validationf("INVALID_JSON", "request body is not valid JSON")
+	}
+	if dec.Decode(&struct{}{}) != io.EOF {
+		return v, errdefs.Validationf("INVALID_JSON", "request body must be a single JSON value")
 	}
 	return v, nil
 }
@@ -66,13 +84,24 @@ func WriteJSON(w http.ResponseWriter, status int, v any) {
 	}
 }
 
+// WriteError writes err as the error body. The cause of an internal error
+// goes to the request's access-log line, which carries its trace and request
+// ids; without AccessLog in front it is logged here, without them.
 func WriteError(w http.ResponseWriter, err error) {
 	var e *errdefs.Error
 	if !errors.As(err, &e) {
 		e = errdefs.Internalf(err, "internal error")
 	}
 	if e.Category == errdefs.Internal {
-		slog.Error("internal error", "error", e.Cause)
+		cause := e.Cause
+		if cause == nil {
+			cause = errors.New(e.Message)
+		}
+		if rec, ok := w.(interface{ setCause(error) }); ok {
+			rec.setCause(cause)
+		} else {
+			slog.Error("internal error", "error", cause)
+		}
 	}
 	status, ok := statusByCategory[e.Category]
 	if !ok {
@@ -102,6 +131,26 @@ func NoContent(w http.ResponseWriter, err error) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// LimitBody caps every request body at n bytes; Decode turns a longer one
+// into 413 BODY_TOO_LARGE.
+func LimitBody(h http.Handler, n int64) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, n)
+		h.ServeHTTP(w, r)
+	})
+}
+
+// SecurityHeaders marks every response as JSON that must not be sniffed,
+// framed or cached.
+func SecurityHeaders(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Cache-Control", "no-store")
+		h.ServeHTTP(w, r)
+	})
 }
 
 // WithTimeout bounds every request's context, so a stuck dependency (a lock

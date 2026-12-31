@@ -13,4 +13,6 @@ import (
 // transaction: fn's writes all commit, or none do.
 type UnitOfWork interface {
 	Do(ctx context.Context, fn func(persistence.Stores) error) error
+	// Snapshot runs fn read-only against one consistent view of the data.
+	Snapshot(ctx context.Context, fn func(persistence.Stores) error) error
 }

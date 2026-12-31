@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"github.com/irfanali17899/fintech/ledger/codes"
 	"strings"
 	"testing"
 	"time"
@@ -44,32 +45,46 @@ func TestTransaction_Validate(t *testing.T) {
 		{"valid posted", func(*Transaction) {}, ""},
 		{"valid pending", func(x *Transaction) { x.Status = TransactionStatusPending }, ""},
 		{"any product kind is valid", func(x *Transaction) { x.Kind = "pharmacy_sale" }, ""},
-		{"empty kind", func(x *Transaction) { x.Kind = "" }, CodeInvalidTransactionKind},
-		{"kind too long", func(x *Transaction) { x.Kind = TransactionKind(strings.Repeat("x", 65)) }, CodeInvalidTransactionKind},
-		{"empty status", func(x *Transaction) { x.Status = "" }, CodeInvalidTransactionStatus},
-		{"voided not allowed as input", func(x *Transaction) { x.Status = TransactionStatusVoided }, CodeInvalidTransactionStatus},
-		{"relation without parent", func(x *Transaction) { x.Relation = ptr(RelationReverses) }, CodeRelationWithoutParent},
+		{"empty kind", func(x *Transaction) { x.Kind = "" }, codes.InvalidTransactionKind},
+		{"blank kind", func(x *Transaction) { x.Kind = "   " }, codes.InvalidTransactionKind},
+		{"control character in kind", func(x *Transaction) { x.Kind = "pay\x00ment" }, codes.InvalidTransactionKind},
+		{"kind too long", func(x *Transaction) { x.Kind = TransactionKind(strings.Repeat("x", 65)) }, codes.InvalidTransactionKind},
+		{"empty status", func(x *Transaction) { x.Status = "" }, codes.InvalidTransactionStatus},
+		{"voided not allowed as input", func(x *Transaction) { x.Status = TransactionStatusVoided }, codes.InvalidTransactionStatus},
+		{"relation without parent", func(x *Transaction) { x.Relation = ptr(RelationReverses) }, codes.RelationWithoutParent},
 		{"bad relation", func(x *Transaction) {
 			x.ParentID, x.Relation = ptr(uuid.New()), ptr(TransactionRelation("owns"))
-		}, CodeInvalidRelation},
+		}, codes.InvalidRelation},
 		{"valid relation with parent", func(x *Transaction) {
 			x.ParentID, x.Relation = ptr(uuid.New()), ptr(RelationCaptures)
 		}, ""},
-		{"missing key", func(x *Transaction) { x.IdempotencyKey = "" }, CodeIdempotencyKeyRequired},
-		{"one entry", func(x *Transaction) { x.Entries = x.Entries[:1] }, CodeTooFewEntries},
-		{"bad direction", func(x *Transaction) { x.Entries[0].Direction = "up" }, CodeInvalidEntryDirection},
-		{"zero amount", func(x *Transaction) { x.Entries[0].Amount = 0 }, CodeInvalidAmount},
-		{"negative amount", func(x *Transaction) { x.Entries[1].Amount = -5 }, CodeInvalidAmount},
+		{"missing key", func(x *Transaction) { x.IdempotencyKey = "" }, codes.IdempotencyKeyRequired},
+		{"one entry", func(x *Transaction) { x.Entries = x.Entries[:1] }, codes.TooFewEntries},
+		{"bad direction", func(x *Transaction) { x.Entries[0].Direction = "up" }, codes.InvalidEntryDirection},
+		{"zero amount", func(x *Transaction) { x.Entries[0].Amount = 0 }, codes.InvalidAmount},
+		{"negative amount", func(x *Transaction) { x.Entries[1].Amount = -5 }, codes.InvalidAmount},
 		{"amount too large", func(x *Transaction) {
 			x.Entries[0].Amount, x.Entries[1].Amount = MaxEntryAmount+1, MaxEntryAmount+1
-		}, CodeAmountTooLarge},
-		{"unbalanced", func(x *Transaction) { x.Entries[1].Amount = 999 }, CodeTransactionUnbalanced},
-		{"account nets to zero", func(x *Transaction) {
+		}, codes.AmountTooLarge},
+		{"unbalanced", func(x *Transaction) { x.Entries[1].Amount = 999 }, codes.TransactionUnbalanced},
+		{"account on both sides", func(x *Transaction) {
 			x.Entries = []Entry{
-				entry(a, 300, EntryDirectionDebit), entry(a, 300, EntryDirectionCredit),
-				entry(b, 100, EntryDirectionDebit), entry(uuid.New(), 100, EntryDirectionCredit),
+				entry(a, 300, EntryDirectionDebit), entry(a, 200, EntryDirectionCredit),
+				entry(uuid.New(), 100, EntryDirectionCredit),
 			}
-		}, CodeAccountNetZero},
+		}, codes.DuplicateAccount},
+		{"account twice on one side", func(x *Transaction) {
+			x.Entries = []Entry{
+				entry(a, 100, EntryDirectionDebit), entry(a, 100, EntryDirectionDebit),
+				entry(b, 200, EntryDirectionCredit),
+			}
+		}, codes.DuplicateAccount},
+		{"too many entries", func(x *Transaction) {
+			x.Entries = []Entry{entry(a, MaxEntries, EntryDirectionDebit)}
+			for range MaxEntries {
+				x.Entries = append(x.Entries, entry(uuid.New(), 1, EntryDirectionCredit))
+			}
+		}, codes.TooManyEntries},
 		{"three legs balanced", func(x *Transaction) {
 			x.Entries = []Entry{
 				entry(a, 1000, EntryDirectionDebit),
@@ -119,6 +134,37 @@ func TestTransaction_Hash_OrderInsensitive(t *testing.T) {
 	y.Entries[1].Amount++
 	if x.Hash() == y.Hash() {
 		t.Fatal("different payload produced same hash")
+	}
+}
+
+func TestTransaction_Hash_CoversEveryCallerChoice(t *testing.T) {
+	a, b := uuid.New(), uuid.New()
+	base := validTxn(a, b)
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for name, change := range map[string]func(*Transaction){
+		"parent":        func(x *Transaction) { x.ParentID = ptr(uuid.New()) },
+		"relation":      func(x *Transaction) { x.Relation = ptr(RelationReverses) },
+		"expires_at":    func(x *Transaction) { x.ExpiresAt = &at },
+		"expires_after": func(x *Transaction) { x.ExpiresAfter = time.Hour },
+		"effective_at":  func(x *Transaction) { x.EffectiveAt = &at },
+		"metadata":      func(x *Transaction) { x.Metadata = map[string]string{"k": "v"} },
+	} {
+		x := validTxn(a, b)
+		change(&x)
+		if x.Hash() == base.Hash() {
+			t.Errorf("%s does not change the hash", name)
+		}
+	}
+}
+
+func TestHashOf_NoCraftedCollisions(t *testing.T) {
+	if HashOf("a\x1fb", "c") == HashOf("a", "b\x1fc") {
+		t.Fatal("separator inside a part collides")
+	}
+	x := Transaction{Metadata: map[string]string{"a": "b\x1ec=d"}}
+	y := Transaction{Metadata: map[string]string{"a": "b", "c": "d"}}
+	if x.Hash() == y.Hash() {
+		t.Fatal("metadata values can forge extra tags")
 	}
 }
 
@@ -264,8 +310,8 @@ func TestCheckEffectiveAt(t *testing.T) {
 		{"now", now, ""},
 		{"three days back", now.AddDate(0, 0, -3), ""},
 		{"within clock skew ahead", now.Add(30 * time.Second), ""},
-		{"tomorrow", now.Add(24 * time.Hour), CodeEffectiveAtInFuture},
-		{"past the limit", now.Add(-max - time.Hour), CodeEffectiveAtTooOld},
+		{"tomorrow", now.Add(24 * time.Hour), codes.EffectiveAtInFuture},
+		{"past the limit", now.Add(-max - time.Hour), codes.EffectiveAtTooOld},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			err := CheckEffectiveAt(c.effective, now, max)
@@ -273,5 +319,59 @@ func TestCheckEffectiveAt(t *testing.T) {
 				t.Fatalf("got %v, want %q", err, c.code)
 			}
 		})
+	}
+}
+
+func TestScaled_NeverGivesALegMoreThanItHasLeft(t *testing.T) {
+	a, b, c, d := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	hold := Transaction{Entries: []Entry{
+		entry(a, 5, EntryDirectionDebit), entry(b, 5, EntryDirectionDebit), entry(c, 5, EntryDirectionDebit),
+		entry(d, 15, EntryDirectionCredit),
+	}}
+	first := hold.Scaled(14, nil)
+	already := map[uuid.UUID]int64{}
+	for _, e := range first {
+		if e.Amount > 5 && e.AccountID != d {
+			t.Fatalf("leg given %d of 5: %+v", e.Amount, first)
+		}
+		already[e.AccountID] += e.Amount
+	}
+	rest := hold.Scaled(1, already)
+	var debits, credits int64
+	for _, e := range rest {
+		if e.Amount <= 0 {
+			t.Fatalf("non-positive leg after rounding: %+v", rest)
+		}
+		if e.Direction == EntryDirectionDebit {
+			debits += e.Amount
+		} else {
+			credits += e.Amount
+		}
+	}
+	if debits != 1 || credits != 1 {
+		t.Fatalf("remaining 1 split as %d/%d: %+v", debits, credits, rest)
+	}
+}
+
+func TestScaled_LargeAmountsDoNotOverflow(t *testing.T) {
+	a, b, c := uuid.New(), uuid.New(), uuid.New()
+	hold := Transaction{Entries: []Entry{
+		entry(a, MaxEntryAmount/2, EntryDirectionDebit), entry(b, MaxEntryAmount/2, EntryDirectionDebit),
+		entry(c, MaxEntryAmount, EntryDirectionCredit),
+	}}
+	want := MaxEntryAmount - 7
+	var debits, credits int64
+	for _, e := range hold.Scaled(want, nil) {
+		if e.Amount <= 0 {
+			t.Fatalf("overflowed: %+v", e)
+		}
+		if e.Direction == EntryDirectionDebit {
+			debits += e.Amount
+		} else {
+			credits += e.Amount
+		}
+	}
+	if debits != want || credits != want {
+		t.Fatalf("got %d/%d, want %d", debits, credits, want)
 	}
 }

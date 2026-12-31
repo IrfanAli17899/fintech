@@ -7,53 +7,170 @@ CREATE TYPE ledger.account_type AS ENUM ('asset', 'liability', 'revenue', 'expen
 CREATE TYPE ledger.transaction_status AS ENUM ('pending', 'posted', 'voided');
 CREATE TYPE ledger.entry_direction AS ENUM ('debit', 'credit');
 -- lineage is the ledger's; kind is the product's own word (free text)
-CREATE TYPE ledger.transaction_relation AS ENUM ('captures', 'reverses');
+-- settles and voids close a pending transaction: they move no money of
+-- their own, they are the fact that it was decided
+CREATE TYPE ledger.transaction_relation AS ENUM ('captures', 'reverses', 'settles', 'voids');
+CREATE TYPE ledger.owner_type AS ENUM ('customer', 'merchant', 'system');
+CREATE TYPE ledger.key_scope AS ENUM ('api', 'system');
+CREATE TYPE ledger.resource_type AS ENUM ('transaction');
 
 CREATE TABLE ledger.accounts (
-  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  owner_type  TEXT NOT NULL,        -- 'customer' | 'merchant' | 'system'
-  owner_id    TEXT NOT NULL,
+  id          UUID PRIMARY KEY DEFAULT uuidv7(),
+  owner_type  ledger.owner_type NOT NULL,
+  owner_id    TEXT NOT NULL,        -- the product's id for the owner; opaque to the ledger
   currency    CHAR(3) NOT NULL,
   type        ledger.account_type NOT NULL,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (owner_type, owner_id, currency, type)
 );
 
+-- Insert-only. A pending transaction is never updated: a settles or voids
+-- child closes it, and ledger.transactions_current derives the status.
 CREATE TABLE ledger.transactions (
-  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id            UUID PRIMARY KEY DEFAULT uuidv7(),
   kind          TEXT NOT NULL,
-  status        ledger.transaction_status NOT NULL DEFAULT 'posted',
+  pending       BOOLEAN NOT NULL DEFAULT false, -- reserves until a settles or voids child closes it
   parent_id     UUID REFERENCES ledger.transactions(id),
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-  posted_at     TIMESTAMPTZ,
   expires_at    TIMESTAMPTZ,               -- pending only: when an internal hold lapses
-  rail          TEXT NOT NULL DEFAULT '',  -- '' or 'internal' = never left the ledger
-  rail_ref      TEXT NOT NULL DEFAULT '',  -- the rail's reference for this transfer
-  status_reason TEXT,                      -- why it is in its status: expired, bounced: ...
+  reason        TEXT,                      -- voids only: expired, or the managing module's words
+  -- the module that runs this money's lifecycle; only it may capture, void,
+  -- settle or reverse. NULL = any caller. Children carry their parent's
+  managed_by    TEXT CHECK (managed_by <> ''),
   relation      ledger.transaction_relation,
   description   TEXT NOT NULL DEFAULT '',   -- the caller's words, for display
   metadata      JSONB NOT NULL DEFAULT '{}', -- the caller's string tags, for display
   effective_at  TIMESTAMPTZ NOT NULL DEFAULT now(), -- the business date; may be earlier than created_at
+  -- insert order, for balance checkpoints. Not commit order: a row can
+  -- commit after a higher seq, which is why checkpoints advance with a lag
+  seq           BIGSERIAL,
   CONSTRAINT transactions_relation_check CHECK (relation IS NULL OR parent_id IS NOT NULL),
-  CONSTRAINT transactions_child_has_relation CHECK (parent_id IS NULL OR relation IS NOT NULL)
+  CONSTRAINT transactions_child_has_relation CHECK (parent_id IS NULL OR relation IS NOT NULL),
+  CONSTRAINT transactions_reason_on_voids CHECK (reason IS NULL OR relation = 'voids'),
+  CONSTRAINT transactions_closing_is_final CHECK (
+    relation IS NULL OR relation NOT IN ('settles', 'voids') OR (NOT pending AND expires_at IS NULL))
 );
-CREATE INDEX transactions_parent_id_idx ON ledger.transactions(parent_id) WHERE parent_id IS NOT NULL;
 CREATE INDEX transactions_parent_relation_idx
   ON ledger.transactions(parent_id, relation) WHERE parent_id IS NOT NULL;
-CREATE INDEX transactions_pending_expiry_idx ON ledger.transactions(expires_at) WHERE status = 'pending';
+-- a pending transaction is closed once: settled or voided, never both
+CREATE UNIQUE INDEX transactions_one_close_idx
+  ON ledger.transactions(parent_id) WHERE relation IN ('settles', 'voids');
+CREATE INDEX transactions_pending_expiry_idx ON ledger.transactions(expires_at) WHERE pending;
+-- a managing module pages its transactions for reconciliation
+CREATE INDEX transactions_managed_idx ON ledger.transactions(managed_by, id) WHERE managed_by IS NOT NULL;
+CREATE UNIQUE INDEX transactions_seq_idx ON ledger.transactions(seq);
+
+-- what every read sees: money transactions with their derived status.
+-- posted_at is when it became posted; status_reason is why it was voided
+CREATE VIEW ledger.transactions_current AS
+SELECT t.id, t.kind, t.relation, t.parent_id, t.managed_by, t.expires_at, t.created_at,
+  t.description, t.metadata, t.effective_at,
+  (CASE
+    WHEN NOT t.pending THEN 'posted'
+    WHEN c.relation = 'settles' THEN 'posted'
+    WHEN c.relation = 'voids' THEN 'voided'
+    ELSE 'pending'
+  END)::ledger.transaction_status AS status,
+  CASE WHEN NOT t.pending THEN t.created_at WHEN c.relation = 'settles' THEN c.created_at END AS posted_at,
+  c.reason AS status_reason
+FROM ledger.transactions t
+LEFT JOIN ledger.transactions c ON c.parent_id = t.id AND c.relation IN ('settles', 'voids')
+WHERE t.relation IS DISTINCT FROM 'settles' AND t.relation IS DISTINCT FROM 'voids';
 
 CREATE TABLE ledger.entries (
-  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id             UUID PRIMARY KEY DEFAULT uuidv7(),
   transaction_id UUID NOT NULL REFERENCES ledger.transactions(id),
   account_id     UUID NOT NULL REFERENCES ledger.accounts(id),
   amount         BIGINT NOT NULL CHECK (amount > 0),   -- minor units
   direction      ledger.entry_direction NOT NULL,
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-  seq            BIGSERIAL                             -- stable cursor for statements
+  -- stable cursor for newest-first statements. Sequence order is not commit
+  -- order: an entry can commit after a higher seq, so a forward "since seq"
+  -- feed would need a lag or a commit-ordered source
+  seq            BIGSERIAL
 );
-CREATE INDEX entries_account_id_idx ON ledger.entries(account_id);
+CREATE INDEX entries_account_seq_idx ON ledger.entries(account_id, seq DESC); -- statements
 CREATE INDEX entries_transaction_id_idx ON ledger.entries(transaction_id);
 CREATE UNIQUE INDEX entries_seq_idx ON ledger.entries(seq);
+
+-- Balance checkpoints: every account's sums as of a transaction seq (the
+-- watermark). Drift is found by comparing the cache with checkpoint + the
+-- delta of rows after the watermark, so a check costs the accounts and the
+-- recent rows, not all of history. Work state: rebuilt from entries at will.
+CREATE TABLE ledger.balance_checkpoints (
+  account_id      UUID PRIMARY KEY REFERENCES ledger.accounts(id),
+  debits          BIGINT NOT NULL,
+  credits         BIGINT NOT NULL,
+  pending_debits  BIGINT NOT NULL,
+  pending_credits BIGINT NOT NULL
+);
+CREATE TABLE ledger.checkpoint_watermark (
+  singleton   BOOLEAN PRIMARY KEY DEFAULT true CHECK (singleton),
+  seq         BIGINT NOT NULL,
+  advanced_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+INSERT INTO ledger.checkpoint_watermark (seq) VALUES (0);
+
+-- a transaction's status as it stood once every row up to at_seq existed;
+-- null if it did not exist yet
+CREATE FUNCTION ledger.status_at(seq bigint, pending boolean, close_seq bigint,
+    close_rel ledger.transaction_relation, at_seq bigint)
+RETURNS ledger.transaction_status LANGUAGE sql IMMUTABLE AS $$
+  SELECT (CASE
+    WHEN seq IS NULL OR seq > at_seq THEN NULL
+    WHEN NOT pending THEN 'posted'
+    WHEN close_seq <= at_seq AND close_rel = 'settles' THEN 'posted'
+    WHEN close_seq <= at_seq THEN 'voided'
+    ELSE 'pending'
+  END)::ledger.transaction_status
+$$;
+
+-- what each account's sums gained between from_seq and to_seq. A row
+-- changes an account's sums when its transaction appears, when that
+-- transaction is closed, or (captures) when its hold is closed; only those
+-- transactions are read. balance_delta(0, s) is the sums as of s.
+-- Same rules as the balance cache: posted counts, pending reserves, and a
+-- capture of a still-pending hold takes its amount back out of pending.
+CREATE FUNCTION ledger.balance_delta(from_seq bigint, to_seq bigint)
+RETURNS TABLE (account_id uuid, debits bigint, credits bigint, pending_debits bigint, pending_credits bigint)
+LANGUAGE sql STABLE AS $$
+  WITH closes AS (
+    SELECT parent_id FROM ledger.transactions
+    WHERE seq > from_seq AND seq <= to_seq AND relation IN ('settles', 'voids')
+  ), touched AS (
+    SELECT id FROM ledger.transactions
+    WHERE seq > from_seq AND seq <= to_seq
+      AND relation IS DISTINCT FROM 'settles' AND relation IS DISTINCT FROM 'voids'
+    UNION SELECT parent_id FROM closes
+    UNION SELECT c.id FROM closes k JOIN ledger.transactions c ON c.parent_id = k.parent_id AND c.relation = 'captures'
+  ), sides AS (
+    SELECT t.id,
+      ledger.status_at(t.seq, t.pending, tc.seq, tc.relation, from_seq) AS s0,
+      ledger.status_at(t.seq, t.pending, tc.seq, tc.relation, to_seq) AS s1,
+      ledger.status_at(p.seq, p.pending, pc.seq, pc.relation, from_seq) AS p0,
+      ledger.status_at(p.seq, p.pending, pc.seq, pc.relation, to_seq) AS p1
+    FROM touched x
+    JOIN ledger.transactions t ON t.id = x.id
+    LEFT JOIN ledger.transactions tc ON tc.parent_id = t.id AND tc.relation IN ('settles', 'voids')
+    LEFT JOIN ledger.transactions p ON p.id = t.parent_id
+    LEFT JOIN ledger.transactions pc ON pc.parent_id = p.id AND pc.relation IN ('settles', 'voids')
+  ), weights AS (
+    SELECT id,
+      COALESCE(s1 = 'posted', false)::int - COALESCE(s0 = 'posted', false)::int AS posted,
+      (COALESCE(s1 = 'pending', false)::int - COALESCE(s1 = 'posted' AND p1 = 'pending', false)::int)
+      - (COALESCE(s0 = 'pending', false)::int - COALESCE(s0 = 'posted' AND p0 = 'pending', false)::int) AS pending
+    FROM sides
+  )
+  SELECT e.account_id,
+    COALESCE(SUM(e.amount * w.posted)  FILTER (WHERE e.direction = 'debit'), 0)::bigint,
+    COALESCE(SUM(e.amount * w.posted)  FILTER (WHERE e.direction = 'credit'), 0)::bigint,
+    COALESCE(SUM(e.amount * w.pending) FILTER (WHERE e.direction = 'debit'), 0)::bigint,
+    COALESCE(SUM(e.amount * w.pending) FILTER (WHERE e.direction = 'credit'), 0)::bigint
+  FROM weights w
+  JOIN ledger.entries e ON e.transaction_id = w.id
+  WHERE w.posted <> 0 OR w.pending <> 0
+  GROUP BY e.account_id
+$$;
 
 -- a rebuildable cache of per-account sums; verified against entries
 CREATE TABLE ledger.balances (
@@ -62,15 +179,34 @@ CREATE TABLE ledger.balances (
   credits         BIGINT NOT NULL DEFAULT 0,
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   pending_debits  BIGINT NOT NULL DEFAULT 0,
-  pending_credits BIGINT NOT NULL DEFAULT 0
+  pending_credits BIGINT NOT NULL DEFAULT 0,
+  -- sums of positive amounts: below zero means a release or reversal went wrong
+  CONSTRAINT balances_non_negative CHECK (debits >= 0 AND credits >= 0 AND pending_debits >= 0 AND pending_credits >= 0)
 );
 
+-- scope 'api' is callers' keys, 'system' the ledger's own (settle:, expire:,
+-- cancel:, ...): a caller can never claim a key the ledger will need
 CREATE TABLE ledger.idempotency_keys (
-  key           TEXT PRIMARY KEY,
+  scope         ledger.key_scope NOT NULL,
+  -- the module that used the key ('' for HTTP callers), so two callers'
+  -- keys never collide and none can take another's
+  caller        TEXT NOT NULL DEFAULT '',
+  key           TEXT NOT NULL,
   request_hash  TEXT NOT NULL,
-  resource_type TEXT NOT NULL,
-  resource_id   UUID,                   -- null until the operation completes
-  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+  resource_type ledger.resource_type NOT NULL,
+  resource_id   UUID,                   -- null only inside the claiming transaction
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (scope, caller, key)
+);
+CREATE INDEX idempotency_keys_api_age_idx ON ledger.idempotency_keys(created_at) WHERE scope = 'api';
+
+-- an internal hold whose expiry failed, so the expirer retries it later
+-- instead of stopping on it. Work state, not history: cleared once it expires
+CREATE TABLE ledger.hold_expiry_retries (
+  transaction_id UUID PRIMARY KEY REFERENCES ledger.transactions(id),
+  attempts       INT NOT NULL,
+  last_error     TEXT NOT NULL,
+  retry_at       TIMESTAMPTZ NOT NULL
 );
 
 -- raw sums per transaction; domain.Summarize derives Remaining and Settlement
@@ -80,14 +216,14 @@ SELECT
   COALESCE(SUM(e.amount) FILTER (WHERE e.direction = 'debit'), 0) AS total,
   COALESCE((
     SELECT SUM(ce.amount)
-    FROM ledger.transactions c
+    FROM ledger.transactions_current c
     JOIN ledger.entries ce ON ce.transaction_id = c.id
     WHERE c.parent_id = t.id AND c.relation = 'captures' AND c.status = 'posted'
       AND ce.direction = 'debit'
   ), 0) AS captured,
   COALESCE((
     SELECT SUM(re.amount)
-    FROM ledger.transactions r
+    FROM ledger.transactions_current r
     JOIN ledger.entries re ON re.transaction_id = r.id
     WHERE r.parent_id = t.id AND r.relation = 'reverses' AND r.status = 'posted'
       AND re.direction = 'credit'
@@ -96,8 +232,9 @@ FROM ledger.transactions t
 JOIN ledger.entries e ON e.transaction_id = t.id
 GROUP BY t.id;
 
--- History is append-only: entries never change, transactions are never
--- deleted, and only status, posted_at and status_reason may change on one.
+-- History is append-only: entries and transactions are never updated,
+-- deleted or truncated. UPDATE stays granted on transactions only because
+-- SELECT ... FOR UPDATE needs it; the trigger refuses the update itself.
 CREATE FUNCTION ledger.reject_mutation() RETURNS trigger AS $$
 BEGIN
   RAISE EXCEPTION 'ledger tables are append-only: % on % not allowed', TG_OP, TG_TABLE_NAME
@@ -109,34 +246,55 @@ CREATE TRIGGER entries_immutable
   BEFORE UPDATE OR DELETE ON ledger.entries
   FOR EACH ROW EXECUTE FUNCTION ledger.reject_mutation();
 
-CREATE TRIGGER transactions_no_delete
-  BEFORE DELETE ON ledger.transactions
+CREATE TRIGGER transactions_immutable
+  BEFORE UPDATE OR DELETE ON ledger.transactions
   FOR EACH ROW EXECUTE FUNCTION ledger.reject_mutation();
 
-CREATE FUNCTION ledger.transactions_restrict_update() RETURNS trigger AS $$
+-- TRUNCATE skips row triggers, so it is refused separately
+CREATE TRIGGER entries_no_truncate
+  BEFORE TRUNCATE ON ledger.entries
+  FOR EACH STATEMENT EXECUTE FUNCTION ledger.reject_mutation();
+
+CREATE TRIGGER transactions_no_truncate
+  BEFORE TRUNCATE ON ledger.transactions
+  FOR EACH STATEMENT EXECUTE FUNCTION ledger.reject_mutation();
+
+-- only a pending transaction can be closed
+CREATE FUNCTION ledger.assert_closes_pending() RETURNS trigger AS $$
 BEGIN
-  IF NEW.id <> OLD.id
-     OR NEW.kind <> OLD.kind
-     OR NEW.parent_id IS DISTINCT FROM OLD.parent_id
-     OR NEW.relation  IS DISTINCT FROM OLD.relation
-     OR NEW.rail      IS DISTINCT FROM OLD.rail
-     OR NEW.rail_ref  IS DISTINCT FROM OLD.rail_ref
-     OR NEW.description IS DISTINCT FROM OLD.description
-     OR NEW.metadata  IS DISTINCT FROM OLD.metadata
-     OR NEW.effective_at <> OLD.effective_at
-     OR NEW.created_at <> OLD.created_at THEN
-    RAISE EXCEPTION 'only status, posted_at and status_reason may change on transactions'
+  IF NOT EXISTS (SELECT 1 FROM ledger.transactions WHERE id = NEW.parent_id AND pending) THEN
+    RAISE EXCEPTION 'transaction % is not pending and cannot be closed', NEW.parent_id
       USING ERRCODE = 'restrict_violation';
   END IF;
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE TRIGGER transactions_immutable
-  BEFORE UPDATE ON ledger.transactions
-  FOR EACH ROW EXECUTE FUNCTION ledger.transactions_restrict_update();
+CREATE TRIGGER transactions_close_pending_only
+  BEFORE INSERT ON ledger.transactions
+  FOR EACH ROW WHEN (NEW.relation IN ('settles', 'voids'))
+  EXECUTE FUNCTION ledger.assert_closes_pending();
 
--- Every transaction balances: at least two entries, debits equal to credits.
+-- a child is managed by whoever manages its parent, so a capture, refund or
+-- close can never slip a managed transaction out of its module's hands
+CREATE FUNCTION ledger.assert_parent_manager() RETURNS trigger AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM ledger.transactions
+                 WHERE id = NEW.parent_id AND managed_by IS NOT DISTINCT FROM NEW.managed_by) THEN
+    RAISE EXCEPTION 'transaction % must be managed like its parent %', NEW.id, NEW.parent_id
+      USING ERRCODE = 'restrict_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER transactions_child_managed_like_parent
+  BEFORE INSERT ON ledger.transactions
+  FOR EACH ROW WHEN (NEW.parent_id IS NOT NULL)
+  EXECUTE FUNCTION ledger.assert_parent_manager();
+
+-- Every transaction balances: at least two entries, debits equal to credits,
+-- all in one currency. A settles or voids row moves no money: no entries.
 -- The application validates this first; these triggers are the backstop
 -- against a manual insert or a bug. They are deferred to COMMIT, when all of a
 -- transaction's entries are written, and fire on both tables so a transaction
@@ -146,14 +304,30 @@ DECLARE
   n int;
   debits bigint;
   credits bigint;
+  currencies int;
+  closing boolean;
 BEGIN
+  SELECT relation IN ('settles', 'voids') INTO closing FROM ledger.transactions WHERE id = txn;
   SELECT count(*),
-         COALESCE(SUM(amount) FILTER (WHERE direction = 'debit'), 0),
-         COALESCE(SUM(amount) FILTER (WHERE direction = 'credit'), 0)
-    INTO n, debits, credits
-    FROM ledger.entries WHERE transaction_id = txn;
+         COALESCE(SUM(e.amount) FILTER (WHERE e.direction = 'debit'), 0),
+         COALESCE(SUM(e.amount) FILTER (WHERE e.direction = 'credit'), 0),
+         count(DISTINCT a.currency)
+    INTO n, debits, credits, currencies
+    FROM ledger.entries e JOIN ledger.accounts a ON a.id = e.account_id
+    WHERE e.transaction_id = txn;
+  IF closing THEN
+    IF n > 0 THEN
+      RAISE EXCEPTION 'transaction % closes its parent and may not move money', txn
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN;
+  END IF;
   IF n < 2 OR debits <> credits THEN
     RAISE EXCEPTION 'transaction % does not balance: % entries, debits %, credits %', txn, n, debits, credits
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF currencies > 1 THEN
+    RAISE EXCEPTION 'transaction % mixes % currencies', txn, currencies
       USING ERRCODE = 'check_violation';
   END IF;
 END;
@@ -173,6 +347,8 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- per row, so a transaction is checked once per entry: quadratic, but bounded
+-- by the application's 100-entry cap, and it keeps the trigger deferrable
 CREATE CONSTRAINT TRIGGER entries_balanced
   AFTER INSERT ON ledger.entries DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION ledger.entries_balanced();
@@ -181,5 +357,11 @@ CREATE CONSTRAINT TRIGGER transactions_balanced
   AFTER INSERT ON ledger.transactions DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION ledger.transactions_balanced();
 
-REVOKE UPDATE, DELETE ON ledger.entries FROM fintech;
-REVOKE DELETE ON ledger.transactions FROM fintech;
+-- belt and braces under the triggers, for whichever role runs migrations
+-- (and so owns the tables). A superuser ignores both, which is why the
+-- server refuses to run as one in prod.
+DO $$
+BEGIN
+  EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON ledger.entries FROM %I', current_user);
+  EXECUTE format('REVOKE DELETE, TRUNCATE ON ledger.transactions FROM %I', current_user);
+END $$;

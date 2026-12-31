@@ -2,11 +2,16 @@ package domain
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
+	"maps"
+	"math/bits"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 )
@@ -37,18 +42,14 @@ var validEntryDirection = map[EntryDirection]bool{
 	EntryDirectionCredit: true, EntryDirectionDebit: true,
 }
 
-// MaxAmount caps a single entry at 1e15 minor units (10 trillion PKR).
-// would be needed to wrap, far beyond any realistic transaction.
-// each entry is capped at 10^5 and to overflow int64 you need at least
-// ~92K such entries which is not realistic
+// MaxEntryAmount caps a single entry at 1e15 minor units; with at most
+// MaxEntries legs a side sums to at most 1e17, well inside int64.
 const (
 	MaxEntryAmount int64 = 1_000_000_000_000_000
-	DefaultHoldTTL       = 7 * 24 * time.Hour
-	// RailInternal is the rail for money that never leaves the ledger.
-	RailInternal = "internal"
-	// SettlementGrace is added to a rail's settlement delay when deriving a
-	// deferred transaction's expiry, so a slow provider isn't voided prematurely.
-	SettlementGrace = 48 * time.Hour
+	MaxEntries           = 100
+	// MaxIdempotencyKey bounds a caller's key; a UUID is 36.
+	MaxIdempotencyKey = 255
+	DefaultHoldTTL    = 7 * 24 * time.Hour
 )
 
 type Transaction struct {
@@ -77,8 +78,9 @@ type Transaction struct {
 	// time it is recorded. CreatedAt and PostedAt stay the ledger's own times.
 	EffectiveAt *time.Time
 
-	Rail    string // empty = internal
-	RailRef string // provider reference set by the rail
+	// ManagedBy is the module that runs this money's lifecycle; only it may
+	// capture, void, settle or reverse it. Empty = any caller.
+	ManagedBy string
 }
 
 type Entry struct {
@@ -88,12 +90,6 @@ type Entry struct {
 	Amount        int64
 	Direction     EntryDirection
 	CreatedAt     time.Time
-}
-
-// RailBacked reports whether money in t moved through an external rail, which
-// then owns its settlement, cancellation and refunds.
-func (t Transaction) RailBacked() bool {
-	return t.Rail != "" && t.Rail != RailInternal
 }
 
 func SortIDs(ids []uuid.UUID) {
@@ -130,8 +126,18 @@ func (t Transaction) SumsByAccount() map[uuid.UUID]AccountSums {
 	return sums
 }
 
+// Valid kinds are 1 to 64 printable characters, not all spaces: they are
+// shown on statements and filtered on.
 func (k TransactionKind) Valid() bool {
-	return k != "" && len(k) <= 64
+	if len(k) > 64 || strings.TrimSpace(string(k)) == "" {
+		return false
+	}
+	for _, r := range string(k) {
+		if !unicode.IsPrint(r) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s TransactionStatus) Valid() bool {
@@ -154,6 +160,8 @@ func (t Transaction) Validate() error {
 		return ErrIdempotencyKeyRequired()
 	case len(t.Entries) < 2:
 		return ErrTooFewEntries(len(t.Entries))
+	case len(t.Entries) > MaxEntries:
+		return ErrTooManyEntries(len(t.Entries))
 	case t.Status != TransactionStatusPending && t.Status != TransactionStatusPosted:
 		return ErrInvalidTransactionStatus(t.Status)
 	case t.Relation != nil && !t.Relation.Valid():
@@ -168,7 +176,7 @@ func (t Transaction) Validate() error {
 	}
 
 	var debits, credits int64
-	net := make(map[uuid.UUID]int64, len(t.Entries))
+	seen := make(map[uuid.UUID]bool, len(t.Entries))
 
 	for _, e := range t.Entries {
 		if !e.Direction.Valid() {
@@ -180,12 +188,16 @@ func (t Transaction) Validate() error {
 		if e.Amount > MaxEntryAmount {
 			return ErrAmountTooLarge(e.Amount)
 		}
+		// one leg per account: partial captures and reversals scale each leg
+		// against what that account has left, which needs one leg to scale
+		if seen[e.AccountID] {
+			return ErrDuplicateAccount(e.AccountID)
+		}
+		seen[e.AccountID] = true
 		if e.Direction == EntryDirectionDebit {
 			debits += e.Amount
-			net[e.AccountID] -= e.Amount
 		} else {
 			credits += e.Amount
-			net[e.AccountID] += e.Amount
 		}
 	}
 
@@ -193,36 +205,38 @@ func (t Transaction) Validate() error {
 	if debits != credits {
 		return ErrTransactionUnbalanced(debits, credits)
 	}
-
-	// check if an account has real money movement instead of just equal credit/debit which causes it
-	// to land to same account state, then there is no reason to log it.
-	for id, n := range net {
-		if n == 0 {
-			return ErrAccountNetZero(id)
-		}
-	}
-
 	return nil
 }
 
 // Hash identifies the request for idempotency: everything the caller chose,
 // so a key reused with a different request is refused, not replayed.
 func (t Transaction) Hash() string {
+	stamp := func(at *time.Time) string {
+		if at == nil {
+			return ""
+		}
+		return at.UTC().Format(time.RFC3339Nano)
+	}
+	parent, relation := "", ""
+	if t.ParentID != nil {
+		parent = t.ParentID.String()
+	}
+	if t.Relation != nil {
+		relation = string(*t.Relation)
+	}
+	parts := []string{
+		string(t.Kind), string(t.Status), t.ManagedBy, t.Description, stamp(t.EffectiveAt),
+		parent, relation, stamp(t.ExpiresAt), t.ExpiresAfter.String(),
+		strconv.Itoa(len(t.Metadata)),
+	}
+	for _, k := range slices.Sorted(maps.Keys(t.Metadata)) {
+		parts = append(parts, k, t.Metadata[k])
+	}
 	legs := make([]string, len(t.Entries))
 	for i, e := range t.Entries {
 		legs[i] = fmt.Sprintf("%s|%s|%d", e.AccountID, e.Direction, e.Amount)
 	}
 	sort.Strings(legs)
-	tags := make([]string, 0, len(t.Metadata))
-	for k, v := range t.Metadata {
-		tags = append(tags, k+"="+v)
-	}
-	sort.Strings(tags)
-	effective := ""
-	if t.EffectiveAt != nil {
-		effective = t.EffectiveAt.UTC().Format(time.RFC3339Nano)
-	}
-	parts := []string{string(t.Kind), string(t.Status), t.Rail, t.Description, strings.Join(tags, "\x1e"), effective}
 	return HashOf(append(parts, legs...)...)
 }
 
@@ -277,24 +291,57 @@ func (t Transaction) Total() int64 {
 }
 
 // Scaled returns copies of t's legs scaled to amount against what remains of
-// each leg after prior children (already maps account → amount consumed).
-// Same direction as the original; rounding shortfall goes to the largest leg
-// on each side; zero legs are dropped.
+// each leg after prior children (already maps account -> amount consumed).
+// Each side is split by largest remainder: every leg gets the floor of its
+// share, and the units lost to rounding go one each to the legs with the
+// largest remainders, so no leg is ever given more than it has left. Same
+// direction as the original; zero legs are dropped. amount must not exceed
+// what remains.
 func (t Transaction) Scaled(amount int64, already map[uuid.UUID]int64) []Entry {
-	var remainingTotal int64
-	for _, e := range t.Entries {
-		if e.Direction == EntryDirectionDebit {
-			remainingTotal += e.Amount - already[e.AccountID]
+	out := make([]Entry, len(t.Entries))
+	for _, dir := range []EntryDirection{EntryDirectionDebit, EntryDirectionCredit} {
+		scaleSide(t.Entries, out, dir, amount, already)
+	}
+	return slices.DeleteFunc(out, func(e Entry) bool { return e.Amount == 0 })
+}
+
+func scaleSide(in, out []Entry, dir EntryDirection, amount int64, already map[uuid.UUID]int64) {
+	var total uint64
+	for _, e := range in {
+		if e.Direction == dir {
+			total += uint64(e.Amount - already[e.AccountID])
 		}
 	}
-	out := make([]Entry, 0, len(t.Entries))
-	for _, e := range t.Entries {
-		remaining := e.Amount - already[e.AccountID]
-		out = append(out, Entry{AccountID: e.AccountID, Amount: remaining * amount / remainingTotal, Direction: e.Direction})
+	type share struct {
+		i   int
+		rem uint64
 	}
-	fixShortfall(out, EntryDirectionDebit, amount)
-	fixShortfall(out, EntryDirectionCredit, amount)
-	return slices.DeleteFunc(out, func(e Entry) bool { return e.Amount == 0 })
+	var (
+		shares []share
+		given  uint64
+	)
+	for i, e := range in {
+		if e.Direction != dir {
+			continue
+		}
+		out[i] = Entry{AccountID: e.AccountID, Direction: e.Direction}
+		if total == 0 {
+			continue
+		}
+		// remaining*amount can pass 2^63; 128-bit multiply, then divide
+		hi, lo := bits.Mul64(uint64(e.Amount-already[e.AccountID]), uint64(amount))
+		q, r := bits.Div64(hi, lo, total)
+		out[i].Amount = int64(q)
+		given += q
+		if r > 0 {
+			shares = append(shares, share{i, r})
+		}
+	}
+	slices.SortStableFunc(shares, func(a, b share) int { return cmp.Compare(b.rem, a.rem) })
+	for k := 0; uint64(amount) > given && k < len(shares); k++ {
+		out[shares[k].i].Amount++
+		given++
+	}
 }
 
 // Reverse returns entries that undo amount of what remains of t after prior
@@ -311,24 +358,6 @@ func (t Transaction) Reverse(amount int64, reversed map[uuid.UUID]int64) []Entry
 		}
 	}
 	return out
-}
-
-// fixShortfall adds any rounding gap on one side to that side's largest entry. // remainder
-func fixShortfall(entries []Entry, dir EntryDirection, want int64) {
-	var sum int64
-	largest := -1
-	for i, e := range entries {
-		if e.Direction != dir {
-			continue
-		}
-		sum += e.Amount
-		if largest < 0 || e.Amount > entries[largest].Amount {
-			largest = i
-		}
-	}
-	if largest >= 0 && sum < want {
-		entries[largest].Amount += want - sum
-	}
 }
 
 // Consumed returns how much of t's total has been consumed by children,

@@ -18,7 +18,7 @@ type History struct {
 }
 
 // History returns an account's statement newest first, cursor-paginated on
-// entry seq, optionally narrowed by kind and by when entries were written.
+// entry seq, optionally narrowed by kind and by effective date.
 func (s *Service) History(ctx context.Context, accountID uuid.UUID, f domain.HistoryFilter) (*History, error) {
 	if f.From != nil && f.To != nil && !f.From.Before(*f.To) {
 		return nil, domain.ErrInvalidDateRange()
@@ -32,13 +32,17 @@ func (s *Service) History(ctx context.Context, accountID uuid.UUID, f domain.His
 	if f.Limit > historyMaxLimit {
 		f.Limit = historyMaxLimit
 	}
+	// one more than asked: a next page exists only if it has something on it
+	page := f.Limit
+	f.Limit++
 	entries, err := s.stores.Entries.ListByAccount(ctx, accountID, f)
 	if err != nil {
 		return nil, err
 	}
 	h := &History{Entries: entries}
-	if len(entries) == f.Limit {
-		h.NextBefore = entries[len(entries)-1].Seq
+	if len(entries) > page {
+		h.Entries = entries[:page]
+		h.NextBefore = h.Entries[page-1].Seq
 	}
 	return h, nil
 }

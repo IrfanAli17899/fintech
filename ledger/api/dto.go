@@ -58,9 +58,11 @@ type PostTransaction struct {
 	IdempotencyKey string
 	Kind           string // the product's own word: topup, pharmacy_sale ...
 	Status         string // "" or StatusPosted posts now; StatusPending places a hold
-	Rail           string // "" = internal
-	ExpiresAt      *time.Time
-	Entries        []EntryInput
+	// Managed hands the transaction's lifecycle to the calling module (see
+	// AsModule): only it may capture, void, settle or reverse it afterwards.
+	Managed   bool
+	ExpiresAt *time.Time
+	Entries   []EntryInput
 	// Description (up to 500 characters) and Metadata (up to 20 string tags)
 	// are kept for display and reporting; the ledger never reads them. Both
 	// are part of the request, so reusing a key with different ones is refused.
@@ -77,6 +79,9 @@ type Reverse struct {
 	TransactionID  uuid.UUID
 	Kind           string
 	Amount         int64 // 0 = whatever is left to reverse
+	// Pending reserves the refund and leaves it for the caller to Settle or
+	// Void once the rail decides. Managed transactions only.
+	Pending bool
 }
 
 type Capture struct {
@@ -95,6 +100,11 @@ type Void struct {
 	Reason         string
 }
 
+type Settle struct {
+	IdempotencyKey string
+	TransactionID  uuid.UUID
+}
+
 // Result is a write's outcome. Replayed is true when the idempotency key had
 // already been used for the same request and the original result is returned.
 type Result struct {
@@ -109,8 +119,7 @@ type Transaction struct {
 	ParentID     *uuid.UUID // set when Relation is
 	Status       string
 	StatusReason string
-	Rail         string
-	RailRef      string
+	ManagedBy    string // the module that runs its lifecycle; "" = any caller
 	ExpiresAt    *time.Time
 	CreatedAt    time.Time
 	PostedAt     *time.Time
@@ -167,7 +176,6 @@ type AccountEntry struct {
 	Kind          string
 	Description   string
 	Status        string
-	Rail          string
 	ParentID      *uuid.UUID
 }
 
@@ -187,10 +195,9 @@ type BalanceMismatch struct {
 }
 
 type ReconciliationReport struct {
-	At              time.Time
-	AttemptsChecked int
-	Findings        []Finding
-	TrialBalance    []TrialBalanceLine
+	At           time.Time
+	Findings     []Finding
+	TrialBalance []TrialBalanceLine
 }
 
 // TrialBalanceLine sums every entry for one currency and account type. Within
@@ -202,10 +209,30 @@ type TrialBalanceLine struct {
 }
 
 type Finding struct {
-	Kind          string // orphan_attempt, divergence, unapplied, stuck, trial_balance, balance_drift
-	Reason        string // what disagrees, for a divergence
-	Rail          string
-	Ref           string
-	TransactionID uuid.UUID
-	Detail        string
+	Kind   string // trial_balance, balance_drift
+	Detail string
+}
+
+// TransactionQuery pages a module's managed transactions after an id.
+type TransactionQuery struct {
+	ManagedBy string
+	After     uuid.UUID // uuid.Nil for the first page
+	Limit     int       // 0 or above 500 = 500
+}
+
+type TransactionPage struct {
+	Transactions []TransactionState
+	More         bool // another page follows: ask again after the last id
+}
+
+// TransactionState is a transaction's money and where it stands, without its
+// entries.
+type TransactionState struct {
+	ID        uuid.UUID
+	Relation  string     // "", "captures" or "reverses"
+	ParentID  *uuid.UUID // set when Relation is
+	Status    string
+	Total     int64
+	Currency  string
+	CreatedAt time.Time
 }

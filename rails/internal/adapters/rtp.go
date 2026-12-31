@@ -2,41 +2,47 @@ package adapters
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
-	"github.com/irfanali17899/fintech/ledger/ports"
+	"github.com/google/uuid"
+	"github.com/irfanali17899/fintech/payments/ports"
 	"github.com/irfanali17899/fintech/rails/internal/domain"
 )
 
-// RTPRail simulates an instant, irreversible bank rail such as Raast (PKR) or SARIE (SAR).
+// RTPRail simulates an instant, irreversible bank rail such as Raast (PKR) or
+// SARIE (SAR): it decides as it accepts the transfer.
 type RTPRail struct {
+	store    Store
 	name     string
 	currency string
 }
 
-func NewRTPRail(name, currency string) *RTPRail {
-	return &RTPRail{name: name, currency: currency}
+func NewRTPRail(s Store, name, currency string) *RTPRail {
+	return &RTPRail{store: s, name: name, currency: currency}
 }
 
 func (r *RTPRail) Name() string { return r.name }
 
 func (r *RTPRail) Properties() ports.RailProperties {
-	return ports.RailProperties{Instant: true, Reversible: false}
+	return ports.RailProperties{Instant: true}
 }
 
-func (r *RTPRail) Initiate(_ context.Context, req ports.RailInitiateRequest) (ports.RailInitiateResult, error) {
-	if req.Currency != r.currency {
-		return ports.RailInitiateResult{}, fmt.Errorf("%s rail only carries %s, got %s", r.name, r.currency, req.Currency)
+// Initiate records the transfer and its decision together: settled, or
+// bounced when the rail does not carry the currency.
+func (r *RTPRail) Initiate(ctx context.Context, req ports.RailInitiateRequest) error {
+	a := domain.Attempt{
+		Ref: strings.ToUpper(r.name) + "-" + req.IntentID.String(), Rail: r.name, IntentID: req.IntentID,
+		Amount: req.Amount, Currency: req.Currency,
 	}
-	return ports.RailInitiateResult{
-		Ref:        strings.ToUpper(r.name) + "-" + req.TransactionID.String(),
-		Settlement: ports.SettlementImmediate,
-	}, nil
+	d := domain.Decision{Ref: a.Ref, Kind: domain.KindSettle, Amount: a.Amount, Verdict: domain.VerdictSettled}
+	if req.Currency != r.currency {
+		d.Verdict, d.Reason = domain.VerdictBounced, ptr(r.name+" only carries "+r.currency)
+	}
+	return r.store.initiate(ctx, a, &d)
 }
 
-func (r *RTPRail) Settle(context.Context, string) error { return nil }
-func (r *RTPRail) Cancel(context.Context, string) error { return domain.ErrCannotCancel }
-func (r *RTPRail) Reverse(context.Context, string, string, int64) error {
+func (r *RTPRail) Cancel(context.Context, uuid.UUID) error { return domain.ErrCannotCancel }
+
+func (r *RTPRail) Reverse(context.Context, uuid.UUID, string, int64) error {
 	return domain.ErrNotReversible
 }

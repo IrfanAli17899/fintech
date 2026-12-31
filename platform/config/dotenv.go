@@ -62,7 +62,8 @@ func LoadDotEnv(path string) (skipped []string, err error) {
 		key, value, ok := strings.Cut(line, "=")
 		key = strings.TrimSpace(strings.TrimPrefix(key, "export "))
 		if !ok || key == "" || strings.ContainsAny(key, " \t") {
-			return skipped, fmt.Errorf("%s:%d: want KEY=value, got %q", path, n, line)
+			// never the line itself: it may hold a secret
+			return skipped, fmt.Errorf("%s:%d: want KEY=value", path, n)
 		}
 		value = unquote(strings.TrimSpace(value))
 		if _, set := os.LookupEnv(key); set {

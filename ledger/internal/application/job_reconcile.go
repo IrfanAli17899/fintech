@@ -22,14 +22,13 @@ func (s *Service) ReconcileJob(maxLogged int) func(context.Context) {
 		if !rep.Clean() {
 			level = slog.LevelWarn
 		}
-		slog.Log(ctx, level, "reconciled", "findings", len(rep.Findings), "attempts", rep.AttemptsChecked)
+		slog.Log(ctx, level, "reconciled", "findings", len(rep.Findings))
 		for i, f := range rep.Findings {
 			if i == maxLogged {
 				slog.WarnContext(ctx, "more findings not logged", "count", len(rep.Findings)-maxLogged, "see", "GET /admin/reconciliation")
 				break
 			}
-			slog.WarnContext(ctx, "finding", "kind", f.Kind, "reason", f.Reason, "rail", f.Rail, "ref", f.Ref,
-				"transaction_id", f.TransactionID, "detail", f.Detail)
+			slog.WarnContext(ctx, "finding", "kind", f.Kind, "detail", f.Detail)
 		}
 	}
 }

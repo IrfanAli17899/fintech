@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"github.com/irfanali17899/fintech/ledger/codes"
+	"strings"
 	"testing"
 
 	"github.com/irfanali17899/fintech/platform/errdefs"
@@ -15,11 +17,13 @@ func TestAccount_Validate(t *testing.T) {
 		wantCode string
 	}{
 		{"valid", func(*Account) {}, ""},
-		{"bad type", func(a *Account) { a.Type = "savings" }, CodeInvalidAccountType},
-		{"bad owner type", func(a *Account) { a.OwnerType = "robot" }, CodeInvalidOwnerType},
-		{"empty owner id", func(a *Account) { a.OwnerID = "" }, CodeOwnerIDRequired},
-		{"lowercase currency", func(a *Account) { a.Currency = "pkr" }, CodeInvalidCurrency},
-		{"short currency", func(a *Account) { a.Currency = "PK" }, CodeInvalidCurrency},
+		{"bad type", func(a *Account) { a.Type = "savings" }, codes.InvalidAccountType},
+		{"bad owner type", func(a *Account) { a.OwnerType = "robot" }, codes.InvalidOwnerType},
+		{"empty owner id", func(a *Account) { a.OwnerID = "" }, codes.OwnerIDRequired},
+		{"lowercase currency", func(a *Account) { a.Currency = "pkr" }, codes.InvalidCurrency},
+		{"short currency", func(a *Account) { a.Currency = "PK" }, codes.InvalidCurrency},
+		{"not an ISO 4217 code", func(a *Account) { a.Currency = "ABC" }, codes.InvalidCurrency},
+		{"owner id too long", func(a *Account) { a.OwnerID = strings.Repeat("x", MaxOwnerID+1) }, codes.OwnerIDTooLong},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

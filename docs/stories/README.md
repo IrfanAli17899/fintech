@@ -47,3 +47,5 @@ Five stories carry most of the lessons:
 | 21c | [Reconciliation](021c-reconciliation.md) | every way the rail and the ledger can disagree is found and named |
 | 22a | [Operability](022a-operability.md) | run, configure and watch it like a real service |
 | 22b | [Consumer readiness](022b-consumer-readiness.md) | what the importing products need, in the contract |
+| 23 | [Nothing is ever updated](023-immutable-ledger.md) | every change of state is a new row |
+| 24 | [Payments owns the rails](024-payments-split.md) | the ledger never talks to the outside world |

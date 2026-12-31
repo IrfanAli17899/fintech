@@ -31,3 +31,17 @@ func TestProdRequiresADatabaseAndReportsEverything(t *testing.T) {
 		}
 	}
 }
+
+func TestProdRequiresTLSToTheDatabaseAndAPrivateAdminPort(t *testing.T) {
+	_, err := config.Load(env(map[string]string{
+		"APP_ENV": "prod", "DATABASE_URL": "postgres://db/fintech?sslmode=disable", "ADMIN_ADDR": ":4000",
+	}))
+	for _, want := range []string{"sslmode=require", "ADMIN_ADDR must differ"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in %v", want, err)
+		}
+	}
+	if _, err := config.Load(env(map[string]string{"APP_ENV": "prod", "DATABASE_URL": "postgres://db/fintech?sslmode=verify-full"})); err != nil {
+		t.Fatalf("verify-full is fine: %v", err)
+	}
+}

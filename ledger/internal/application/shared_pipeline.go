@@ -6,30 +6,20 @@ import (
 	"github.com/google/uuid"
 	"github.com/irfanali17899/fintech/ledger/internal/domain"
 	"github.com/irfanali17899/fintech/ledger/internal/persistence"
-	"github.com/irfanali17899/fintech/ledger/ports"
 )
 
 // post runs a validated transaction through account resolution, the overdraft
-// check, the rail, and persistence. The caller owns the tx, the idempotency
-// claim, and any follow-up such as status flips or key linking.
-//
-// A rail-backed post holds this tx's connection and Initiate opens a second
-// one for the rails tx, so the pool must exceed the number of concurrent
-// rail-backed posts. The outbox (capstone) removes the second connection.
+// check and persistence. The caller owns the tx, the idempotency claim, and
+// any follow-up such as closing a hold or linking the key.
 func (s *Service) post(ctx context.Context, r persistence.Stores, t domain.Transaction) (*domain.Transaction, error) {
 	if t.ID == uuid.Nil {
 		t.ID = uuid.Must(uuid.NewV7())
 	}
-	accMap, currency, err := s.resolveAccounts(ctx, r, t)
+	accMap, _, err := s.resolveAccounts(ctx, r, t)
 	if err != nil {
 		return nil, err
 	}
-	// Funds first: the check reads Debits+PendingDebits, which don't depend on
-	// the status the rail picks, and a rejected post must never reach a rail.
 	if err := s.checkFunds(ctx, r, t, accMap); err != nil {
-		return nil, err
-	}
-	if err := s.initiateRail(ctx, &t, currency); err != nil {
 		return nil, err
 	}
 	if t.Status == domain.TransactionStatusPending && t.ExpiresAt == nil && t.ExpiresAfter == 0 {
@@ -60,40 +50,6 @@ func (s *Service) resolveAccounts(ctx context.Context, r persistence.Stores, t d
 		}
 	}
 	return accMap, currency, nil
-}
-
-// initiateRail asks the transaction's rail to begin moving funds and lets the
-// rail's answer decide whether this posts now or stays pending.
-func (s *Service) initiateRail(ctx context.Context, t *domain.Transaction, currency string) error {
-	if t.RailRef != "" {
-		return nil // a child of an attempt the rail already knows; nothing to initiate
-	}
-	if t.Rail == "" {
-		t.Rail = domain.RailInternal
-	}
-	rail, ok := s.rails.Get(t.Rail)
-	if !ok {
-		return domain.ErrUnknownRail(t.Rail)
-	}
-	var res ports.RailInitiateResult
-	err := s.telemetry.railCall(ctx, t.Rail, "initiate", func(ctx context.Context) error {
-		var err error
-		res, err = rail.Initiate(ctx, ports.RailInitiateRequest{
-			TransactionID: t.ID, Amount: t.Total(), Currency: currency, Kind: string(t.Kind),
-		})
-		return err
-	})
-	if err != nil {
-		return domain.ErrRailFailed(t.Rail, "initiate", err)
-	}
-	t.RailRef = res.Ref
-	if res.Settlement == ports.SettlementDeferred {
-		t.Status = domain.TransactionStatusPending
-		if t.ExpiresAt == nil {
-			t.ExpiresAfter = rail.Properties().SettlementDelay + domain.SettlementGrace
-		}
-	}
-	return nil
 }
 
 // checkFunds locks the balance rows of every touched account (ids are sorted,
@@ -211,6 +167,15 @@ func (s *Service) lockPending(ctx context.Context, r persistence.Stores, id uuid
 func pendingSums(t domain.Transaction) map[uuid.UUID]domain.AccountSums {
 	t.Status = domain.TransactionStatusPending
 	return t.SumsByAccount()
+}
+
+// checkManager refuses a change to a managed transaction from anyone but its
+// managing module, the ledger's own jobs included.
+func checkManager(t *domain.Transaction, caller string) error {
+	if t.ManagedBy != "" && t.ManagedBy != caller {
+		return domain.ErrTransactionManaged(t.ID, t.ManagedBy)
+	}
+	return nil
 }
 
 func ptr[T any](v T) *T { return &v }

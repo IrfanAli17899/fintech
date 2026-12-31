@@ -6,7 +6,6 @@ import (
 
 	"github.com/irfanali17899/fintech/ledger/internal/application/port"
 	"github.com/irfanali17899/fintech/ledger/internal/persistence"
-	"github.com/irfanali17899/fintech/ledger/ports"
 )
 
 // Service is the ledger's application layer: every use case is a method on it,
@@ -15,7 +14,6 @@ import (
 type Service struct {
 	uow       port.UnitOfWork
 	stores    persistence.Stores // pool-bound, for reads outside a unit of work
-	rails     ports.RailRegistry
 	telemetry *telemetry
 	policy    Policy
 }
@@ -24,13 +22,16 @@ type Service struct {
 type Policy struct {
 	// MaxBackdate is how far before now a transaction's effective date may be.
 	MaxBackdate time.Duration
+	// KeyTTL is how long a caller's idempotency key is kept; a retry after
+	// that is a new request.
+	KeyTTL time.Duration
 }
 
 // DefaultPolicy is used when a deployment sets no limits.
-var DefaultPolicy = Policy{MaxBackdate: 30 * 24 * time.Hour}
+var DefaultPolicy = Policy{MaxBackdate: 30 * 24 * time.Hour, KeyTTL: 30 * 24 * time.Hour}
 
-func NewService(uow port.UnitOfWork, stores persistence.Stores, rails ports.RailRegistry, policy Policy) *Service {
-	return &Service{uow: uow, stores: stores, rails: rails, telemetry: newTelemetry(rails), policy: policy}
+func NewService(uow port.UnitOfWork, stores persistence.Stores, policy Policy) *Service {
+	return &Service{uow: uow, stores: stores, telemetry: newTelemetry(), policy: policy}
 }
 
 // Now is the database's clock: the "now" every job and stored time uses.

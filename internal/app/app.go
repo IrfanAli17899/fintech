@@ -28,6 +28,15 @@ type Module interface {
 	Stop()
 }
 
+// AdminRouter is a module with operator routes. They are served only on the
+// admin listener, never on the public one.
+type AdminRouter interface {
+	RegisterAdminRoutes(mux *http.ServeMux)
+}
+
+// MaxBody caps every request body.
+const MaxBody = 1 << 20
+
 // Seeder is a module that needs data present before it serves.
 type Seeder interface {
 	Seed(ctx context.Context) error
@@ -93,13 +102,31 @@ func (s *Server) Handler() http.Handler {
 	// access log sits between, passing the same request so the route the
 	// router matched is visible to both
 	mux.Handle("/", otelhttp.NewHandler(httpx.AccessLog(routes), "http"))
-	return httpx.RequestID(httpx.Recover(httpx.WithTimeout(mux, s.RequestTimeout)))
+	return s.wrap(mux)
 }
 
-// Run starts every module's background work, serves on ln until ctx is
-// cancelled, then stops taking connections, lets in-flight requests finish
-// within ShutdownTimeout, and stops the modules in reverse order.
-func (s *Server) Run(ctx context.Context, ln net.Listener) error {
+// AdminHandler is every module's admin routes, behind the same middleware,
+// for the private admin listener.
+func (s *Server) AdminHandler() http.Handler {
+	routes := http.NewServeMux()
+	for _, m := range s.Modules {
+		if a, ok := m.(AdminRouter); ok {
+			a.RegisterAdminRoutes(routes)
+		}
+	}
+	return s.wrap(otelhttp.NewHandler(httpx.AccessLog(routes), "admin"))
+}
+
+func (s *Server) wrap(h http.Handler) http.Handler {
+	return httpx.RequestID(httpx.Recover(httpx.SecurityHeaders(
+		httpx.LimitBody(httpx.WithTimeout(h, s.RequestTimeout), MaxBody))))
+}
+
+// Run starts every module's background work, serves module routes on ln and
+// admin routes on admin until ctx is cancelled, then stops taking connections
+// on both, lets in-flight requests finish within ShutdownTimeout, and stops
+// the modules in reverse order.
+func (s *Server) Run(ctx context.Context, ln, admin net.Listener) error {
 	for _, m := range s.Modules {
 		m.Start(ctx)
 	}
@@ -109,30 +136,50 @@ func (s *Server) Run(ctx context.Context, ln net.Listener) error {
 		}
 	}()
 
-	srv := &http.Server{
-		Handler:           s.Handler(),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       120 * time.Second,
+	servers := []*http.Server{newHTTPServer(s.Handler()), newHTTPServer(s.AdminHandler())}
+	listeners := []net.Listener{ln, admin}
+	errc := make(chan error, len(servers))
+	for i, srv := range servers {
+		go func() { errc <- srv.Serve(listeners[i]) }()
 	}
-	errc := make(chan error, 1)
-	go func() { errc <- srv.Serve(ln) }()
-	slog.Info("listening", "addr", ln.Addr().String())
+	slog.Info("listening", "addr", ln.Addr().String(), "admin_addr", admin.Addr().String())
 
+	var first error
 	select {
-	case err := <-errc:
-		return err
+	case first = <-errc:
 	case <-ctx.Done():
 	}
 	slog.Info("shutting down", "grace", s.ShutdownTimeout.String())
 	sctx, cancel := context.WithTimeout(context.Background(), s.ShutdownTimeout)
 	defer cancel()
-	if err := srv.Shutdown(sctx); err != nil {
-		return fmt.Errorf("shutdown: %w", err)
+	var errs []error
+	if first != nil && !errors.Is(first, http.ErrServerClosed) {
+		errs = append(errs, first)
 	}
-	if err := <-errc; err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
+	for _, srv := range servers {
+		if err := srv.Shutdown(sctx); err != nil {
+			errs = append(errs, fmt.Errorf("shutdown: %w", err))
+		}
 	}
-	return nil
+	remaining := len(servers)
+	if first != nil {
+		remaining--
+	}
+	for range remaining {
+		if err := <-errc; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func newHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
 }

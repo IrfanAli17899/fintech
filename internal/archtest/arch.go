@@ -182,7 +182,8 @@ func modules(root string) []string {
 }
 
 func schemaRef(schema string) *regexp.Regexp {
-	return regexp.MustCompile(`(?i)(^|[^a-z0-9_."])` + regexp.QuoteMeta(schema) + `\.[a-z_]`)
+	// schema.table, also quoted: "schema"."table"
+	return regexp.MustCompile(`(?i)(^|[^a-z0-9_."])"?` + regexp.QuoteMeta(schema) + `"?\."?[a-z_]`)
 }
 
 func load(root string) ([]pkg, error) {
@@ -211,18 +212,28 @@ func load(root string) ([]pkg, error) {
 			p = &pkg{dir: rel}
 			byDir[rel] = p
 		}
+		timeName := "" // what this file calls package time, if it imports it
 		for _, imp := range f.Imports {
 			s, _ := strconv.Unquote(imp.Path.Value)
 			p.imports = append(p.imports, s)
+			if s == "time" {
+				timeName = "time"
+				if imp.Name != nil {
+					timeName = imp.Name.Name
+				}
+			}
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
 			if _, isImport := n.(*ast.ImportSpec); isImport {
 				return false
 			}
 			if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "Now" {
-				if x, ok := sel.X.(*ast.Ident); ok && x.Name == "time" {
+				if x, ok := sel.X.(*ast.Ident); ok && timeName != "" && x.Name == timeName {
 					p.clockUse = true
 				}
+			}
+			if id, ok := n.(*ast.Ident); ok && timeName == "." && id.Name == "Now" {
+				p.clockUse = true
 			}
 			if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
 				if s, err := strconv.Unquote(lit.Value); err == nil {

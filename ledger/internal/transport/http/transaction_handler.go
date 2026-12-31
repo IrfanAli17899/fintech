@@ -41,11 +41,7 @@ func (h *TransactionHandler) CreateTransaction(w http.ResponseWriter, r *http.Re
 	}
 
 	res, err := h.ledger.Post(r.Context(), req.toCommand())
-	if res.Replayed {
-		httpx.OK(w, toTransactionResponse(res.Transaction), err)
-		return
-	}
-	httpx.Created(w, toTransactionResponse(res.Transaction), err)
+	respondWrite(w, res, err, http.StatusCreated)
 }
 
 func (h *TransactionHandler) ReverseTransaction(w http.ResponseWriter, r *http.Request) {
@@ -61,11 +57,7 @@ func (h *TransactionHandler) ReverseTransaction(w http.ResponseWriter, r *http.R
 		return
 	}
 	res, err := h.ledger.Reverse(r.Context(), req.toCommand(id))
-	if res.Replayed {
-		httpx.OK(w, toTransactionResponse(res.Transaction), err)
-		return
-	}
-	httpx.Created(w, toTransactionResponse(res.Transaction), err)
+	respondWrite(w, res, err, http.StatusCreated)
 }
 
 func (h *TransactionHandler) CaptureTransaction(w http.ResponseWriter, r *http.Request) {
@@ -80,11 +72,7 @@ func (h *TransactionHandler) CaptureTransaction(w http.ResponseWriter, r *http.R
 		return
 	}
 	res, err := h.ledger.Capture(r.Context(), req.toCommand(id))
-	if res.Replayed {
-		httpx.OK(w, toTransactionResponse(res.Transaction), err)
-		return
-	}
-	httpx.Created(w, toTransactionResponse(res.Transaction), err)
+	respondWrite(w, res, err, http.StatusCreated)
 }
 
 func (h *TransactionHandler) VoidTransaction(w http.ResponseWriter, r *http.Request) {
@@ -99,5 +87,14 @@ func (h *TransactionHandler) VoidTransaction(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	res, err := h.ledger.Void(r.Context(), req.toCommand(id))
-	httpx.OK(w, toTransactionResponse(res.Transaction), err)
+	respondWrite(w, res, err, http.StatusOK)
+}
+
+// respondWrite answers a write: fresh for a new transaction, 200 for a
+// replay of one already made.
+func respondWrite(w http.ResponseWriter, res api.Result, err error, fresh int) {
+	if res.Replayed {
+		fresh = http.StatusOK
+	}
+	httpx.Respond(w, fresh, toTransactionResponse(res.Transaction), err)
 }
