@@ -19,11 +19,11 @@ const (
 // asked for it. It never changes; State is derived from its decisions.
 // IntentID is a correlation id only.
 type Attempt struct {
-	Ref           string
-	Rail          string
-	IntentID uuid.UUID
-	Amount        int64
-	Currency      string
-	State         AttemptState
-	CreatedAt     time.Time
+	Ref       string
+	Rail      string
+	IntentID  uuid.UUID
+	Amount    int64
+	Currency  string
+	State     AttemptState
+	CreatedAt time.Time
 }

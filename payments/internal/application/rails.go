@@ -87,7 +87,7 @@ func (s *Service) send(ctx context.Context, m domain.RailCommand) error {
 // rest count what happened to them.
 type OutcomeStats struct {
 	Claimed                             int
-	Settled, Bounced, Cancelled, Failed int
+	Settled, Bounced, Cancelled, Failed int // a refund counts as settled or bounced
 	Diverged                            int
 }
 
@@ -157,21 +157,19 @@ func (s *Service) handleOutcome(ctx context.Context, o ports.Outcome) (result st
 }
 
 // applyOutcome makes the ledger and the payment agree with the rail: close
-// the hold the way the rail decided, then record how the payment ended.
+// the intent's pending transaction the way the rail decided, then record how
+// the intent ended. A refund's outcome carries the refund intent's id as its
+// key; every other outcome is about the payment itself.
 func (s *Service) applyOutcome(ctx context.Context, o ports.Outcome) (string, error) {
-	i, err := s.intents.Get(ctx, o.IntentID)
-	if errdefs.Is(err, codes.PaymentNotFound) {
-		slog.WarnContext(ctx, "divergence", "why", "orphan attempt: no payment", "rail", o.Rail, "ref", o.Ref, "payment_id", o.IntentID)
-		return resultDiverged, nil
-	}
+	i, why, err := s.outcomeIntent(ctx, o)
 	if err != nil {
 		return "", err
 	}
-	if i.LedgerTransactionID == nil {
-		slog.WarnContext(ctx, "divergence", "why", "the rail decided a payment with no hold", "rail", o.Rail, "ref", o.Ref, "payment_id", o.IntentID)
+	if why != "" {
+		slog.WarnContext(ctx, "divergence", "why", why, "rail", o.Rail, "ref", o.Ref, "kind", o.Kind, "key", o.Key, "payment_id", o.IntentID)
 		return resultDiverged, nil
 	}
-	pay, hold := ledgerapi.AsModule(ctx, Module), *i.LedgerTransactionID
+	pay, pending := ledgerapi.AsModule(ctx, Module), *i.LedgerTransactionID
 
 	var (
 		result string
@@ -179,23 +177,23 @@ func (s *Service) applyOutcome(ctx context.Context, o ports.Outcome) (string, er
 		reason string
 	)
 	switch {
-	case o.Kind == ports.OutcomeSettle && o.Decision == ports.DecisionSettled:
-		_, err = s.ledger.Capture(pay, ledgerapi.Capture{IdempotencyKey: settleKey(i.ID), HoldID: hold, Final: true})
+	case (o.Kind == ports.OutcomeSettle || o.Kind == ports.OutcomeRefund) && o.Decision == ports.DecisionSettled:
+		_, err = s.ledger.Settle(pay, ledgerapi.Settle{IdempotencyKey: settleKey(i.ID), TransactionID: pending})
 		result, status = resultSettled, domain.StatusSettled
-	case o.Kind == ports.OutcomeSettle && o.Decision == ports.DecisionBounced:
+	case (o.Kind == ports.OutcomeSettle || o.Kind == ports.OutcomeRefund) && o.Decision == ports.DecisionBounced:
 		reason = "bounced: " + o.Reason
-		_, err = s.ledger.Void(pay, ledgerapi.Void{IdempotencyKey: "bounce:" + i.ID.String(), HoldID: hold, Reason: reason})
+		_, err = s.ledger.Void(pay, ledgerapi.Void{IdempotencyKey: "bounce:" + i.ID.String(), HoldID: pending, Reason: reason})
 		result, status = resultBounced, domain.StatusFailed
 	case o.Kind == ports.OutcomeCancel && o.Decision == ports.DecisionCancelled:
 		reason = "cancelled at rail"
-		_, err = s.ledger.Void(pay, ledgerapi.Void{IdempotencyKey: "cancel:" + i.ID.String(), HoldID: hold, Reason: reason})
+		_, err = s.ledger.Void(pay, ledgerapi.Void{IdempotencyKey: "cancel:" + i.ID.String(), HoldID: pending, Reason: reason})
 		result, status = resultCancelled, domain.StatusCancelled
 	default:
 		slog.WarnContext(ctx, "divergence", "why", "unexpected decision", "rail", o.Rail, "ref", o.Ref, "kind", o.Kind, "decision", o.Decision)
 		return resultDiverged, nil
 	}
 	if errdefs.Is(err, ledgercodes.TransactionNotPending) {
-		slog.WarnContext(ctx, "divergence", "why", "rail decided but the hold is closed",
+		slog.WarnContext(ctx, "divergence", "why", "rail decided but the ledger side is closed",
 			"rail", o.Rail, "ref", o.Ref, "kind", o.Kind, "decision", o.Decision, "payment_id", i.ID)
 		return resultDiverged, nil
 	}
@@ -203,6 +201,30 @@ func (s *Service) applyOutcome(ctx context.Context, o ports.Outcome) (string, er
 		return "", err
 	}
 	return result, s.intents.Finish(ctx, i.ID, status, reason)
+}
+
+// outcomeIntent finds the intent an outcome is about, or says why it cannot
+// be applied: a divergence to report, not an error to retry.
+func (s *Service) outcomeIntent(ctx context.Context, o ports.Outcome) (*domain.Intent, string, error) {
+	id := o.IntentID
+	if o.Kind == ports.OutcomeRefund {
+		var err error
+		if id, err = uuid.Parse(o.Key); err != nil {
+			return nil, "refund key is not a payment id", nil
+		}
+	}
+	i, err := s.intents.Get(ctx, id)
+	switch {
+	case errdefs.Is(err, codes.PaymentNotFound):
+		return nil, "orphan attempt: no payment", nil
+	case err != nil:
+		return nil, "", err
+	case o.Kind == ports.OutcomeRefund && (i.ParentIntentID == nil || *i.ParentIntentID != o.IntentID):
+		return nil, "refund key names no refund of this payment", nil
+	case i.LedgerTransactionID == nil:
+		return nil, "the rail decided a payment with no hold", nil
+	}
+	return i, "", nil
 }
 
 func settleKey(id uuid.UUID) string { return "settle:" + id.String() }

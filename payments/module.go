@@ -32,6 +32,8 @@ func New(db *database.DB, ledger ledgerapi.Ledger, rails ports.RailRegistry) *Mo
 		jobs: []*scheduler.Loop{
 			scheduler.New("rail-outbox", 5*time.Second, svc.RelayJob(50)),
 			scheduler.New("outcomes", 10*time.Second, svc.OutcomesJob(20)),
+			scheduler.New("repair-intents", 30*time.Second, svc.RepairJob(100)),
+			scheduler.New("expire-payments", time.Minute, svc.ExpireJob(200)),
 		},
 	}
 }

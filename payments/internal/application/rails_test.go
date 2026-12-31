@@ -102,8 +102,8 @@ func TestOutcomes_CardTopupSettles(t *testing.T) {
 	if got := f.payment(t, p.ID); got.Status != domain.StatusSettled {
 		t.Fatalf("payment: %+v", got)
 	}
-	if h := f.hold(t, p); h.Summary.Captured != 5000 || h.Summary.Remaining != 0 {
-		t.Fatalf("hold: %+v", h.Summary)
+	if h := f.hold(t, p); h.Status != "posted" {
+		t.Fatalf("hold: %s, want posted in place", h.Status)
 	}
 	b, err := f.ledger.Balance(f.ctx, ali)
 	must(t, err)
@@ -238,15 +238,15 @@ func TestCrash_AfterTheRailCall_TheRailIsAskedAgain(t *testing.T) {
 	}
 }
 
-// crashingCapture commits the ledger's capture, then fails as if the process
+// crashingSettle commits the ledger's settle, then fails as if the process
 // died before payments recorded the result.
-type crashingCapture struct {
+type crashingSettle struct {
 	ledgerapi.Ledger
 	crashed bool
 }
 
-func (c *crashingCapture) Capture(ctx context.Context, cmd ledgerapi.Capture) (ledgerapi.Result, error) {
-	res, err := c.Ledger.Capture(ctx, cmd)
+func (c *crashingSettle) Settle(ctx context.Context, cmd ledgerapi.Settle) (ledgerapi.Result, error) {
+	res, err := c.Ledger.Settle(ctx, cmd)
 	if err != nil || c.crashed {
 		return res, err
 	}
@@ -258,7 +258,7 @@ func TestCrash_AfterTheLedgerSettles_TheRetryReplays(t *testing.T) {
 	f := setup(t)
 	f.drain(t)
 	clearing, ali := f.accounts(t)
-	svc := f.with(t, &crashingCapture{Ledger: f.ledger}, f.reg)
+	svc := f.with(t, &crashingSettle{Ledger: f.ledger}, f.reg)
 	p, _, err := svc.Create(f.ctx, topup(clearing, ali, 600))
 	must(t, err)
 	f.relayAll(t, svc, time.Now())
@@ -299,9 +299,9 @@ func (f fixture) assertSettledOnce(t *testing.T, p *domain.Intent, amount int64)
 	}
 	kids := 0
 	must(t, f.db.QueryRowContext(f.ctx,
-		`SELECT count(*) FROM ledger.transactions WHERE parent_id = $1 AND relation = 'captures'`, *p.LedgerTransactionID).Scan(&kids))
+		`SELECT count(*) FROM ledger.transactions WHERE parent_id = $1`, *p.LedgerTransactionID).Scan(&kids))
 	if kids != 1 {
-		t.Fatalf("captures = %d, want 1", kids)
+		t.Fatalf("closing rows = %d, want 1 settles", kids)
 	}
 	b, err := f.ledger.Balance(f.ctx, p.CreditAccount)
 	must(t, err)

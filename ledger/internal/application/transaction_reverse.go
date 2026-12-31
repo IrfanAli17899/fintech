@@ -16,13 +16,18 @@ type ReverseCommand struct {
 	Amount         int64
 	IdempotencyKey string
 	Caller         string // the calling module; empty for HTTP
+	// Pending reserves the money now and leaves the refund for its managing
+	// module to Settle or Void. Managed transactions only: an unmanaged
+	// pending refund would have no one to close it.
+	Pending bool
 }
 
 // Reverse posts a refund transaction that undoes all or part of the original.
 // The original is locked for the duration so concurrent partial reversals
-// cannot together exceed its total.
+// cannot together exceed its total; a pending refund counts against it until
+// it is voided.
 func (s *Service) Reverse(ctx context.Context, cmd ReverseCommand) (*domain.Transaction, bool, error) {
-	hash := domain.HashOf("reversal", cmd.OriginalID.String(), cmd.Kind, strconv.FormatInt(cmd.Amount, 10))
+	hash := domain.HashOf("reversal", cmd.OriginalID.String(), cmd.Kind, strconv.FormatInt(cmd.Amount, 10), strconv.FormatBool(cmd.Pending))
 	created, replayed, err := s.idempotent(ctx, domain.SpaceFor(false, cmd.Caller), cmd.IdempotencyKey, hash, func(r persistence.Stores) (*domain.Transaction, error) {
 		original, err := r.Transactions.LockByID(ctx, cmd.OriginalID)
 		if err != nil {
@@ -33,6 +38,9 @@ func (s *Service) Reverse(ctx context.Context, cmd ReverseCommand) (*domain.Tran
 		}
 		if err := checkManager(original, cmd.Caller); err != nil {
 			return nil, err
+		}
+		if cmd.Pending && original.ManagedBy == "" {
+			return nil, domain.ErrPendingReverseUnmanaged(original.ID)
 		}
 		original.Entries, err = r.Entries.ListByTransaction(ctx, original.ID)
 		if err != nil {
@@ -62,6 +70,9 @@ func (s *Service) Reverse(ctx context.Context, cmd ReverseCommand) (*domain.Tran
 			ParentID:       &original.ID,
 			ManagedBy:      original.ManagedBy,
 			Entries:        original.Reverse(amount, reversedBy),
+		}
+		if cmd.Pending {
+			t.Status = domain.TransactionStatusPending
 		}
 		if err := t.Validate(); err != nil {
 			return nil, err

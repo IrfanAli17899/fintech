@@ -107,6 +107,16 @@ func TestPost_NewIs201ReplayIs200(t *testing.T) {
 	}
 }
 
+// a pending refund is for a managing module, never for HTTP: the field
+// does not exist there
+func TestReverse_PendingIsNotOnHTTP(t *testing.T) {
+	code, body := do(t, serve(&fakeLedger{}, &fakeAdmin{}), "POST", "/transactions/"+uuid.NewString()+"/reverse",
+		`{"idempotency_key":"k","kind":"refund","pending":true}`)
+	if code != http.StatusBadRequest || body["code"] != "UNKNOWN_FIELD" {
+		t.Fatalf("status %d body %v", code, body)
+	}
+}
+
 func TestErrors_MapToStatusAndCode(t *testing.T) {
 	cases := []struct {
 		err    error

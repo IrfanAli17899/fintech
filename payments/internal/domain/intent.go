@@ -25,6 +25,10 @@ const (
 
 const MaxIdempotencyKey = 255
 
+// KindRefund marks an intent that sends a settled payment back. Only Refund
+// creates one.
+const KindRefund = "refund"
+
 // Intent is what a caller asked payments to do. It never changes; where it
 // stands is derived from the hold and the result recorded after it.
 type Intent struct {
@@ -37,6 +41,7 @@ type Intent struct {
 	Currency       string
 	DebitAccount   uuid.UUID
 	CreditAccount  uuid.UUID
+	ParentIntentID *uuid.UUID // a refund: the payment it sends back
 	CreatedAt      time.Time
 
 	LedgerTransactionID *uuid.UUID
@@ -66,13 +71,19 @@ func (i Intent) Validate() error {
 func (i Intent) Hash() string {
 	h := sha256.New()
 	var n [8]byte
-	for _, p := range []string{i.Rail, i.Kind, strconv.FormatInt(i.Amount, 10), i.DebitAccount.String(), i.CreditAccount.String()} {
+	parent := ""
+	if i.ParentIntentID != nil {
+		parent = i.ParentIntentID.String()
+	}
+	for _, p := range []string{i.Rail, i.Kind, strconv.FormatInt(i.Amount, 10), i.DebitAccount.String(), i.CreditAccount.String(), parent} {
 		binary.BigEndian.PutUint64(n[:], uint64(len(p)))
 		h.Write(n[:])
 		h.Write([]byte(p))
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
+
+func (i Intent) IsRefund() bool { return i.ParentIntentID != nil }
 
 // LedgerKey is the idempotency key of the intent's hold in the ledger, so
 // placing it again after a crash finds the same hold.
@@ -106,6 +117,30 @@ func ErrIntentNotFound(id uuid.UUID) *errdefs.Error {
 
 func ErrUnknownRail(rail string) *errdefs.Error {
 	return errdefs.Validationf(codes.UnknownRail, "unknown rail %q", rail)
+}
+
+func ErrKindReserved(kind string) *errdefs.Error {
+	return errdefs.Validationf(codes.KindReserved, "kind %q is reserved: use a refund", kind)
+}
+
+func ErrNotSettled(id uuid.UUID, status Status) *errdefs.Error {
+	return errdefs.Conflictf(codes.PaymentNotSettled, "payment %s is %s: only a settled payment can be refunded", id, status)
+}
+
+func ErrNotRefundable(id uuid.UUID) *errdefs.Error {
+	return errdefs.Conflictf(codes.PaymentNotRefundable, "payment %s is a refund: it cannot be refunded", id)
+}
+
+func ErrRailNotReversible(rail string) *errdefs.Error {
+	return errdefs.Conflictf(codes.RailNotReversible, "rail %q cannot send a payment back", rail)
+}
+
+func ErrNotCancellable(id uuid.UUID, status Status) *errdefs.Error {
+	return errdefs.Conflictf(codes.PaymentNotCancellable, "payment %s is %s: only a payment waiting for its rail can be cancelled", id, status)
+}
+
+func ErrRailCannotCancel(rail string) *errdefs.Error {
+	return errdefs.Conflictf(codes.RailCannotCancel, "rail %q cannot withdraw a transfer", rail)
 }
 
 func ErrKeyReused(key string) *errdefs.Error {

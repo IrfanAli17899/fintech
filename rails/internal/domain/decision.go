@@ -41,13 +41,13 @@ type Decision struct {
 // correlation and the work state of handing it over.
 type Delivery struct {
 	Decision
-	Rail          string
-	IntentID uuid.UUID
-	Delivered     bool // the decision needs payments action at all
-	AppliedAt     *time.Time
-	AttemptCount  int
-	LastError     *string
-	UpdatedAt     time.Time
+	Rail         string
+	IntentID     uuid.UUID
+	Delivered    bool // the decision needs payments action at all
+	AppliedAt    *time.Time
+	AttemptCount int
+	LastError    *string
+	UpdatedAt    time.Time
 }
 
 // StatementLine is one movement the bank reports on a rail's settlement account.
@@ -62,13 +62,13 @@ type StatementLine struct {
 
 // StatementBreak is a statement line and a decision that do not agree.
 type StatementBreak struct {
-	Reason        string // unmatched, amount_mismatch, missing
-	Rail          string
-	Ref           string
-	Kind          Kind
-	Key           string
-	IntentID *uuid.UUID // the attempt's, when there is one
-	RailAmount    int64      // 0 when unmatched
-	BankAmount    int64      // 0 when missing
-	Currency      string
+	Reason     string // unmatched, amount_mismatch, missing
+	Rail       string
+	Ref        string
+	Kind       Kind
+	Key        string
+	IntentID   *uuid.UUID // the attempt's, when there is one
+	RailAmount int64      // 0 when unmatched
+	BankAmount int64      // 0 when missing
+	Currency   string
 }

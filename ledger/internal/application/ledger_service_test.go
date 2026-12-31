@@ -1156,6 +1156,59 @@ func TestManaged_SettlePostsInPlace(t *testing.T) {
 	f.verifyClean(t)
 }
 
+func TestManaged_PendingRefundIsReservedUntilClosed(t *testing.T) {
+	f := setup(t)
+	l := adapter.NewLedger(f.svc)
+	pay := api.AsModule(f.ctx, "payments")
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	shop := f.account(t, domain.AccountLiability)
+	f.post(t, transfer(cash, ali, 1000, uuid.NewString()))
+	h := managedHold(t, f, l, ali, shop, 400, nil)
+	_, err := l.Settle(pay, api.Settle{IdempotencyKey: uuid.NewString(), TransactionID: h.ID})
+	must(t, err)
+
+	refund := func(amount int64) (api.Result, error) {
+		return l.Reverse(pay, api.Reverse{IdempotencyKey: uuid.NewString(), TransactionID: h.ID, Kind: "refund", Amount: amount, Pending: true})
+	}
+	bounced, err := refund(300)
+	must(t, err)
+	if bounced.Transaction.Status != string(domain.TransactionStatusPending) || bounced.Transaction.ManagedBy != "payments" {
+		t.Fatalf("pending refund: %+v", bounced.Transaction)
+	}
+	if b := f.balance(t, shop); b.Posted != 400 || b.PendingOut != 300 {
+		t.Fatalf("shop while the refund is pending: %+v", b)
+	}
+	if _, err := refund(200); !errdefs.Is(err, codes.ReversalExceedsOriginal) {
+		t.Fatalf("a pending refund must count against what is left: %v", err)
+	}
+	_, err = l.Void(pay, api.Void{IdempotencyKey: uuid.NewString(), HoldID: bounced.Transaction.ID, Reason: "refund refused"})
+	must(t, err)
+	settled, err := refund(400)
+	must(t, err)
+	_, err = l.Settle(pay, api.Settle{IdempotencyKey: uuid.NewString(), TransactionID: settled.Transaction.ID})
+	must(t, err)
+	if b := f.balance(t, ali); b.Posted != 1000 || b.PendingIn != 0 {
+		t.Fatalf("ali after the refund: %+v", b)
+	}
+	if b := f.balance(t, shop); b.Posted != 0 || b.PendingOut != 0 {
+		t.Fatalf("shop after the refund: %+v", b)
+	}
+	f.verifyClean(t)
+}
+
+func TestReverse_PendingNeedsAManagedOriginal(t *testing.T) {
+	f := setup(t)
+	l := adapter.NewLedger(f.svc)
+	cash := f.account(t, domain.AccountAsset)
+	ali := f.account(t, domain.AccountLiability)
+	posted := f.post(t, transfer(cash, ali, 1000, uuid.NewString()))
+	_, err := l.Reverse(f.ctx, api.Reverse{IdempotencyKey: uuid.NewString(), TransactionID: posted.ID, Kind: "refund", Pending: true})
+	if !errdefs.Is(err, codes.PendingReverseUnmanaged) {
+		t.Fatalf("want PENDING_REVERSE_UNMANAGED, got %v", err)
+	}
+}
+
 func TestExpireHolds_LeavesManagedAlone(t *testing.T) {
 	f := setup(t)
 	l := adapter.NewLedger(f.svc)

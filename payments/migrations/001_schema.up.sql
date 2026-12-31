@@ -20,12 +20,16 @@ CREATE TABLE payments.intents (
   currency        CHAR(3) NOT NULL,
   debit_account   UUID NOT NULL,                    -- ledger account ids: correlation only, no FK
   credit_account  UUID NOT NULL,
+  parent_intent_id UUID REFERENCES payments.intents(id), -- a refund: the payment it sends back
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CONSTRAINT intents_two_accounts CHECK (debit_account <> credit_account)
+  CONSTRAINT intents_two_accounts CHECK (debit_account <> credit_account),
+  CONSTRAINT intents_refund_has_parent CHECK ((kind = 'refund') = (parent_intent_id IS NOT NULL))
 );
+CREATE INDEX intents_parent_idx ON payments.intents(parent_intent_id) WHERE parent_intent_id IS NOT NULL;
 
--- the ledger hold placed for an intent. Written in the same transaction as
--- the initiate command, so a hold row always means the rail will be told.
+-- the managed pending ledger transaction placed for an intent: a hold, or for
+-- a refund a pending reversal. Written in the same transaction as the rail
+-- command, so a hold row always means the rail will be told.
 CREATE TABLE payments.intent_holds (
   intent_id             UUID PRIMARY KEY REFERENCES payments.intents(id),
   ledger_transaction_id UUID NOT NULL UNIQUE,
@@ -44,7 +48,7 @@ CREATE TABLE payments.intent_results (
 -- processing (held, waiting for the rail), then the result
 CREATE VIEW payments.intents_current AS
 SELECT i.id, i.idempotency_key, i.request_hash, i.rail, i.kind, i.amount, i.currency,
-  i.debit_account, i.credit_account, i.created_at, h.ledger_transaction_id,
+  i.debit_account, i.credit_account, i.parent_intent_id, i.created_at, h.ledger_transaction_id,
   COALESCE(r.result::text, CASE WHEN h.intent_id IS NULL THEN 'requested' ELSE 'processing' END) AS status,
   r.reason
 FROM payments.intents i

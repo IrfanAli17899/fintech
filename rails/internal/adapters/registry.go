@@ -45,14 +45,14 @@ func (r *Registry) ClaimDue(ctx context.Context, now time.Time, lease time.Durat
 	out := make([]ports.Outcome, len(claimed))
 	for i, d := range claimed {
 		out[i] = ports.Outcome{
-			Rail:          d.Rail,
-			Ref:           d.Ref,
-			Kind:          ports.OutcomeKind(d.Kind),
-			Key:           d.Key,
+			Rail:     d.Rail,
+			Ref:      d.Ref,
+			Kind:     ports.OutcomeKind(d.Kind),
+			Key:      d.Key,
 			IntentID: d.IntentID,
-			Amount:        d.Amount,
-			Decision:      ports.Decision(d.Verdict),
-			Reason:        deref(d.Reason),
+			Amount:   d.Amount,
+			Decision: ports.Decision(d.Verdict),
+			Reason:   deref(d.Reason),
 		}
 	}
 	return out, nil

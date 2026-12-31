@@ -42,4 +42,5 @@ const (
 	TransactionManaged       = "TRANSACTION_MANAGED"
 	CallerRequired           = "CALLER_REQUIRED"
 	HoldPartiallyCaptured    = "HOLD_PARTIALLY_CAPTURED"
+	PendingReverseUnmanaged  = "PENDING_REVERSE_UNMANAGED"
 )

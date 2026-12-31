@@ -30,6 +30,24 @@ func (p *Payments) Create(ctx context.Context, cmd api.Create) (api.Payment, err
 	return out, nil
 }
 
+func (p *Payments) Refund(ctx context.Context, cmd api.Refund) (api.Payment, error) {
+	i, replayed, err := p.svc.Refund(ctx, cmd.IdempotencyKey, cmd.PaymentID, cmd.Amount)
+	if err != nil {
+		return api.Payment{}, err
+	}
+	out := payment(i)
+	out.Replayed = replayed
+	return out, nil
+}
+
+func (p *Payments) Cancel(ctx context.Context, id uuid.UUID) (api.Payment, error) {
+	i, err := p.svc.Cancel(ctx, id)
+	if err != nil {
+		return api.Payment{}, err
+	}
+	return payment(i), nil
+}
+
 func (p *Payments) Get(ctx context.Context, id uuid.UUID) (api.Payment, error) {
 	i, err := p.svc.Get(ctx, id)
 	if err != nil {
@@ -41,7 +59,7 @@ func (p *Payments) Get(ctx context.Context, id uuid.UUID) (api.Payment, error) {
 func payment(i *domain.Intent) api.Payment {
 	return api.Payment{
 		ID: i.ID, Rail: i.Rail, Kind: i.Kind, Amount: i.Amount, Currency: i.Currency,
-		DebitAccount: i.DebitAccount, CreditAccount: i.CreditAccount,
+		DebitAccount: i.DebitAccount, CreditAccount: i.CreditAccount, ParentID: i.ParentIntentID,
 		Status: string(i.Status), Reason: i.Reason, LedgerTransactionID: i.LedgerTransactionID,
 		CreatedAt: i.CreatedAt,
 	}

@@ -19,7 +19,21 @@ type Payments interface {
 	// key returns the payment as it stands now and finishes any step a crash
 	// left undone.
 	Create(ctx context.Context, cmd Create) (Payment, error)
+	// Refund sends part or all of a settled payment back across its rail.
+	// The refund is a payment of its own (Kind "refund", ParentID set) with
+	// the same lifecycle; the ledger keeps all refunds within what was paid.
+	Refund(ctx context.Context, cmd Refund) (Payment, error)
+	// Cancel asks the rail to withdraw a payment it has not decided yet. It
+	// answers with the payment still processing; the rail decides whether it
+	// ends cancelled or as the rail had already decided.
+	Cancel(ctx context.Context, id uuid.UUID) (Payment, error)
 	Get(ctx context.Context, id uuid.UUID) (Payment, error)
+}
+
+type Refund struct {
+	IdempotencyKey string
+	PaymentID      uuid.UUID
+	Amount         int64
 }
 
 // Create moves Amount from DebitAccount to CreditAccount across Rail. A
@@ -50,6 +64,7 @@ type Payment struct {
 	Currency            string
 	DebitAccount        uuid.UUID
 	CreditAccount       uuid.UUID
+	ParentID            *uuid.UUID // a refund: the payment it sends back
 	Status              string
 	Reason              string     // why it failed or was cancelled
 	LedgerTransactionID *uuid.UUID // the hold, once placed

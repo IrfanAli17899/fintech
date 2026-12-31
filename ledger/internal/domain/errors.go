@@ -185,3 +185,8 @@ func ErrRelationWithoutParent(r TransactionRelation) *errdefs.Error {
 	return errdefs.Validationf(codes.RelationWithoutParent,
 		"relation %q requires a parent transaction", r)
 }
+
+func ErrPendingReverseUnmanaged(id uuid.UUID) *errdefs.Error {
+	return errdefs.Validationf(codes.PendingReverseUnmanaged,
+		"transaction %s is not managed: a pending refund of it would have no one to close it", id)
+}

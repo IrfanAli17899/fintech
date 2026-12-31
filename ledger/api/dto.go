@@ -79,6 +79,9 @@ type Reverse struct {
 	TransactionID  uuid.UUID
 	Kind           string
 	Amount         int64 // 0 = whatever is left to reverse
+	// Pending reserves the refund and leaves it for the caller to Settle or
+	// Void once the rail decides. Managed transactions only.
+	Pending bool
 }
 
 type Capture struct {

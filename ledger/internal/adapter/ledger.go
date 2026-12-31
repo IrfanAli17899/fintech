@@ -106,7 +106,7 @@ func (l *Ledger) Reverse(ctx context.Context, cmd api.Reverse) (res api.Result, 
 	defer func() { end(span, resultish{res.Replayed}, err) }()
 	return result(l.svc.Reverse(ctx, application.ReverseCommand{
 		Kind: cmd.Kind, OriginalID: cmd.TransactionID, Amount: cmd.Amount, IdempotencyKey: cmd.IdempotencyKey,
-		Caller: api.CallerModule(ctx),
+		Caller: api.CallerModule(ctx), Pending: cmd.Pending,
 	}))
 }
 
